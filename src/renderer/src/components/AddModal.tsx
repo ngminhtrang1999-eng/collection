@@ -1,0 +1,225 @@
+import { useState } from 'react'
+import type { AniListResult, Item, ItemType, NewItem } from '../../../shared/types'
+import { toast } from '../toast'
+
+const TYPES: { v: ItemType; label: string }[] = [
+  { v: 'movie', label: 'Movie/Series' },
+  { v: 'ln', label: 'Light Novel' },
+  { v: 'comic', label: 'Comic/Manga' }
+]
+
+export default function AddModal({
+  onClose,
+  onAdded
+}: {
+  onClose: () => void
+  onAdded: (item: Item) => void | Promise<void>
+}): JSX.Element {
+  const [type, setType] = useState<ItemType>('comic')
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<AniListResult[]>([])
+  const [searching, setSearching] = useState(false)
+
+  const [title, setTitle] = useState('')
+  const [cover, setCover] = useState<string | null>(null)
+  const [anilistId, setAnilistId] = useState<number | null>(null)
+  const [total, setTotal] = useState<number | null>(null)
+  const [sourceUrl, setSourceUrl] = useState('')
+  const [current, setCurrent] = useState(0)
+  const [saving, setSaving] = useState(false)
+
+  const [chapUrl, setChapUrl] = useState('')
+  const [readUrl, setReadUrl] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+
+  const importFromChap = async (): Promise<void> => {
+    if (!chapUrl.trim()) return
+    setImporting(true)
+    try {
+      const r = await window.api.importUrl(chapUrl.trim())
+      setType(r.type)
+      setTitle(r.title)
+      setCover(r.cover_url)
+      setSourceUrl(r.source_url ?? '')
+      setReadUrl(r.read_url ?? chapUrl.trim())
+      setCurrent(r.current)
+      setTotal(r.total)
+      setAnilistId(null)
+      setResults([])
+      if (!r.title) toast('Could not get the title — site may be unsupported. Edit it below.', 'error')
+    } catch (e) {
+      toast('Import error: ' + e, 'error')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const search = async (): Promise<void> => {
+    if (!query.trim()) return
+    setSearching(true)
+    try {
+      setResults(await window.api.searchAniList(query.trim(), type))
+    } catch (e) {
+      toast('AniList error: ' + e, 'error')
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  const pick = (r: AniListResult): void => {
+    setTitle(r.title)
+    setCover(r.cover_url)
+    setAnilistId(r.anilist_id)
+    setTotal(r.total)
+    setResults([])
+    setQuery(r.title)
+  }
+
+  const save = async (): Promise<void> => {
+    if (!title.trim()) {
+      toast('Title required', 'error')
+      return
+    }
+    setSaving(true)
+    // adapter: scrape the web page if a link is given, otherwise use AniList
+    const adapter = sourceUrl.trim() ? 'generic' : anilistId ? 'anilist' : null
+    const item: NewItem = {
+      type,
+      title: title.trim(),
+      cover_url: cover,
+      source_url: sourceUrl.trim() || null,
+      read_url: readUrl,
+      anilist_id: anilistId,
+      adapter,
+      current,
+      latest: current, // refreshAll/scan will fill in the latest chapter
+      total
+    }
+    try {
+      const added = await window.api.add(item)
+      toast(`Added "${added.title}"`, 'success')
+      await onAdded(added)
+    } catch (e) {
+      toast('Save error: ' + e, 'error')
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>Add to collection</h3>
+          <button className="x" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+
+        <div className="field import-box">
+          <label>📋 Paste the chapter link you&apos;re on → auto-fetch title + cover + chapter</label>
+          <div className="inline">
+            <input
+              value={chapUrl}
+              placeholder="https://novelfull.com/reverend-insanity/chapter-870-...html"
+              onChange={(e) => setChapUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && importFromChap()}
+            />
+            <button className="btn primary" onClick={importFromChap} disabled={importing}>
+              {importing ? '…' : 'Fetch'}
+            </button>
+          </div>
+        </div>
+
+        <div className="divider">— or —</div>
+
+        <div className="field-row">
+          {TYPES.map((t) => (
+            <button
+              key={t.v}
+              className={`chip ${type === t.v ? 'on' : ''}`}
+              onClick={() => setType(t.v)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="field">
+          <label>Search AniList (cover + metadata)</label>
+          <div className="inline">
+            <input
+              value={query}
+              placeholder="series / movie title…"
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && search()}
+            />
+            <button className="btn" onClick={search} disabled={searching}>
+              {searching ? '…' : 'Search'}
+            </button>
+          </div>
+        </div>
+
+        {results.length > 0 && (
+          <div className="results">
+            {results.map((r) => (
+              <button key={r.anilist_id} className="result" onClick={() => pick(r)}>
+                {r.cover_url && <img src={r.cover_url} alt="" />}
+                <div>
+                  <div className="r-title">{r.title}</div>
+                  <div className="r-sub">
+                    {r.format} {r.total ? `· ${r.total}` : ''}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="picked">
+          {cover && <img className="picked-cover" src={cover} alt="" />}
+          <div className="picked-fields">
+            <div className="field">
+              <label>Title</label>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Reading / watching page link (for auto-updates)</label>
+              <input
+                value={sourceUrl}
+                placeholder="https://… series chapter-list page"
+                onChange={(e) => setSourceUrl(e.target.value)}
+              />
+            </div>
+            <div className="field half">
+              <div>
+                <label>Current chapter / episode</label>
+                <input
+                  type="number"
+                  value={current}
+                  onChange={(e) => setCurrent(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label>Total (if known)</label>
+                <input
+                  type="number"
+                  value={total ?? ''}
+                  onChange={(e) => setTotal(e.target.value ? Number(e.target.value) : null)}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="modal-foot">
+          <button className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={save} disabled={saving}>
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
