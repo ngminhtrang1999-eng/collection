@@ -1,6 +1,6 @@
 import type { SortKey } from '../../../shared/types'
 
-export type Filter = 'all' | 'new' | 'watching' | 'plan' | 'paused' | 'completed'
+export type Filter = 'all' | 'new' | 'error' | 'watching' | 'plan' | 'paused' | 'completed'
 
 const SORTS: { v: SortKey; label: string }[] = [
   { v: 'updated', label: 'Recently updated' },
@@ -12,6 +12,7 @@ const SORTS: { v: SortKey; label: string }[] = [
 const FILTERS: { v: Filter; label: string }[] = [
   { v: 'all', label: 'All' },
   { v: 'new', label: '🔥 New chapters' },
+  { v: 'error', label: '⚠ Lỗi nguồn' },
   { v: 'watching', label: 'Watching' },
   { v: 'plan', label: 'Plan to' },
   { v: 'paused', label: 'Paused' },

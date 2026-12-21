@@ -257,6 +257,14 @@ body {
   right: 8px;
   background: rgba(0, 0, 0, 0.7);
 }
+.badge.warn {
+  top: 8px;
+  right: auto;
+  left: 8px;
+  background: #b58900;
+  color: #1a1300;
+  padding: 2px 5px;
+}
 .btn.muted-on {
   border-color: #6a5a2a;
   color: #e8c468;
@@ -523,6 +531,31 @@ body {
   color: var(--red);
   font-style: normal;
   font-size: 12px;
+}
+.warning-box {
+  background: rgba(181, 137, 0, 0.12);
+  border: 1px solid #6a5a2a;
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.warning-title {
+  color: #e8c468;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.warning-line {
+  color: var(--muted);
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.warning-url {
+  color: var(--text);
+  word-break: break-all;
 }
 .progress-edit {
   margin: 16px 0;

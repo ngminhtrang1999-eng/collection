@@ -27,6 +27,11 @@ export function initDb(): void {
       created_at    INTEGER NOT NULL,
       updated_at    INTEGER NOT NULL,
       last_checked  INTEGER,
+      check_error   TEXT,
+      check_reason  TEXT,
+      moved_to      TEXT,
+      fail_count    INTEGER NOT NULL DEFAULT 0,
+      last_ok       INTEGER,
       muted         INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS settings (
@@ -39,6 +44,13 @@ export function initDb(): void {
   const has = (c: string): boolean => cols.some((x) => x.name === c)
   if (!has('read_url')) db.run('ALTER TABLE items ADD COLUMN read_url TEXT')
   if (!has('muted')) db.run('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0')
+  if (!has('check_error')) db.run('ALTER TABLE items ADD COLUMN check_error TEXT')
+  if (!has('check_reason')) db.run('ALTER TABLE items ADD COLUMN check_reason TEXT')
+  if (!has('moved_to')) db.run('ALTER TABLE items ADD COLUMN moved_to TEXT')
+  if (!has('fail_count')) {
+    db.run('ALTER TABLE items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0')
+  }
+  if (!has('last_ok')) db.run('ALTER TABLE items ADD COLUMN last_ok INTEGER')
 }
 
 export function closeDb(): void {
@@ -116,16 +128,48 @@ const EDITABLE = [
   'total',
   'note',
   'last_checked',
+  'check_error',
+  'check_reason',
+  'moved_to',
+  'fail_count',
+  'last_ok',
   'muted'
 ] as const
 
-export function updateItem(id: number, patch: Partial<Item>): Item {
-  const keys = Object.keys(patch).filter((k) => (EDITABLE as readonly string[]).includes(k))
+export function updateItem(
+  id: number,
+  patch: Partial<Item>,
+  opts: { touch?: boolean } = {}
+): Item {
+  const current = getItem(id) as Item | undefined
+  const currentRecord = current as unknown as Record<string, unknown> | undefined
+  const effective: Record<string, unknown> = {}
+  for (const k of Object.keys(patch)) {
+    if ((EDITABLE as readonly string[]).includes(k)) {
+      effective[k] = (patch as Record<string, unknown>)[k]
+    }
+  }
+  const identityKeys = ['source_url', 'anilist_id', 'adapter'] as const
+  const changedIdentity = identityKeys.some((k) => {
+    if (!(k in patch) || patch[k] === undefined) return false
+    return (patch as Record<string, unknown>)[k] !== currentRecord?.[k]
+  })
+  if (changedIdentity) {
+    effective.check_error = null
+    effective.check_reason = null
+    effective.moved_to = null
+    effective.fail_count = 0
+    effective.last_ok = null
+  }
+  const keys = Object.keys(effective)
   if (keys.length) {
-    const setClause = keys.map((k) => `${k} = ?`).join(', ')
-    const values = keys.map((k) => (patch as Record<string, unknown>)[k] as unknown)
-    values.push(Date.now(), id)
-    db.run(`UPDATE items SET ${setClause}, updated_at = ? WHERE id = ?`, values as never)
+    const touch = opts.touch !== false
+    const setClause =
+      keys.map((k) => `${k} = ?`).join(', ') + (touch ? ', updated_at = ?' : '')
+    const values = keys.map((k) => effective[k])
+    if (touch) values.push(Date.now())
+    values.push(id)
+    db.run(`UPDATE items SET ${setClause} WHERE id = ?`, values as never)
   }
   return getItem(id)
 }

@@ -72,6 +72,10 @@ export default function DetailModal({
     setBusy(true)
     try {
       const r = await window.api.importUrl(url)
+      if (!(r.current > 0)) {
+        toast('Link không có số chương — giữ nguyên tiến độ hiện tại', 'error')
+        return
+      }
       await window.api.update(item.id, {
         read_url: url,
         current: r.current,
@@ -86,6 +90,12 @@ export default function DetailModal({
     } finally {
       setBusy(false)
     }
+  }
+
+  const useMovedLink = (): void => {
+    if (!item.moved_to) return
+    setForm((f) => ({ ...f, source_url: item.moved_to ?? '' }))
+    setEditing(true)
   }
 
   const goto = async (dir: 'next' | 'prev'): Promise<void> => {
@@ -113,7 +123,6 @@ export default function DetailModal({
       const r = await window.api.importUrl(src)
       await window.api.update(item.id, {
         cover_url: r.cover_url ?? item.cover_url,
-        title: r.title || item.title,
         latest: Math.max(item.latest, r.latest)
       })
       toast('Reloaded cover + info', 'success')
@@ -234,6 +243,29 @@ export default function DetailModal({
         <div className="detail-body" style={{ display: editing ? 'none' : undefined }}>
           {item.cover_url && <img className="detail-cover" src={item.cover_url} alt="" />}
           <div className="detail-info">
+            {item.check_error && (
+              <div className="warning-box">
+                <div className="warning-title">⚠ {item.check_error}</div>
+                <div className="warning-line">
+                  Lần kiểm tra thành công gần nhất:{' '}
+                  {item.last_ok ? new Date(item.last_ok).toLocaleString('vi-VN') : 'Chưa có'}
+                </div>
+                {item.check_reason === 'moved' && (
+                  <div className="warning-line">
+                    <span>
+                      Địa chỉ mới: <span className="warning-url">{item.moved_to ?? 'Không rõ'}</span>
+                    </span>
+                    <button
+                      className="btn small"
+                      onClick={useMovedLink}
+                      disabled={!item.moved_to}
+                    >
+                      Dùng link mới
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="kv">
               <span>Latest</span>
               <strong>

@@ -1,5 +1,9 @@
+import { net } from 'electron'
 import * as db from './db'
 import { scrapeLatest } from './scraper'
+import { SourceError, isHostLevel, toSourceError } from './source-error'
+import { HostBreaker, failurePatch, successPatch } from './refresh-policy'
+import { movedUrlFor } from './parse'
 import type { Item, RefreshResult } from '../shared/types'
 
 export interface FreshHit {
@@ -13,15 +17,59 @@ export interface RefreshOutcome {
   fresh: FreshHit[]
 }
 
+function hostFor(item: Item): string | null {
+  if (item.source_url) {
+    try {
+      return new URL(item.source_url).hostname.toLowerCase()
+    } catch {
+      /* fall through to anilist */
+    }
+  }
+  if (item.anilist_id) return 'anilist.co'
+  return null
+}
+
+function landingPathIsRoot(url: string): boolean {
+  try {
+    return new URL(url).pathname === '/'
+  } catch {
+    return false
+  }
+}
+
 export async function refreshOne(item: Item): Promise<RefreshResult> {
+  if (!net.isOnline()) {
+    return {
+      id: item.id,
+      latest: item.latest,
+      changed: false,
+      error: 'Mất kết nối mạng',
+      reason: 'offline'
+    }
+  }
+  const now = Date.now()
   try {
     const latest = await scrapeLatest(item)
     const changed = latest > item.latest
-    db.updateItem(item.id, { latest, last_checked: Date.now() })
+    db.updateItem(item.id, successPatch(item, latest, now), { touch: changed })
     return { id: item.id, latest, changed }
   } catch (e) {
-    db.updateItem(item.id, { last_checked: Date.now() })
-    return { id: item.id, latest: item.latest, changed: false, error: String(e) }
+    const err = toSourceError(e)
+    const movedTo =
+      err.movedTo && item.source_url && landingPathIsRoot(err.movedTo)
+        ? movedUrlFor(item.source_url, err.movedTo)
+        : err.movedTo
+    const storedErr =
+      movedTo === err.movedTo ? err : new SourceError(err.reason, err.message, movedTo)
+    db.updateItem(item.id, failurePatch(item, storedErr, now), { touch: false })
+    return {
+      id: item.id,
+      latest: item.latest,
+      changed: false,
+      error: err.message,
+      reason: err.reason,
+      ...(movedTo ? { movedTo } : {})
+    }
   }
 }
 
@@ -31,17 +79,57 @@ export async function refreshOne(item: Item): Promise<RefreshResult> {
  * `fresh` lists items that gained a NEW unread chapter this run.
  */
 export async function refreshAllCore(opts: { respectMute?: boolean } = {}): Promise<RefreshOutcome> {
+  if (!net.isOnline()) return { results: [], fresh: [] }
   let items = db.listItems().filter((i) => i.status === 'watching' || i.status === 'plan')
   if (opts.respectMute) items = items.filter((i) => !i.muted)
+  items = items.filter((i) => !!(i.source_url || i.anilist_id))
 
   const results: RefreshResult[] = []
   const fresh: FreshHit[] = []
-  for (const it of items) {
+  const breaker = new HostBreaker()
+  for (const listed of items) {
+    const current = db.getItem(listed.id) as Item | undefined
+    if (!current) continue
+    if (current.status !== 'watching' && current.status !== 'plan') continue
+    const it = current
     const before = it.latest
-    const r = await refreshOne(it)
+    const host = hostFor(it)
+    const open = host ? breaker.failureFor(host) : null
+    let r: RefreshResult
+    if (open) {
+      const movedTo =
+        open.movedTo && it.source_url ? movedUrlFor(it.source_url, open.movedTo) : open.movedTo
+      const err = new SourceError(open.reason, open.message, movedTo)
+      const now = Date.now()
+      db.updateItem(it.id, failurePatch(it, err, now), { touch: false })
+      r = {
+        id: it.id,
+        latest: it.latest,
+        changed: false,
+        error: err.message,
+        reason: err.reason,
+        ...(err.movedTo ? { movedTo: err.movedTo } : {})
+      }
+    } else {
+      r = await refreshOne(it)
+      if (host) {
+        if (r.error && r.reason && isHostLevel(r.reason)) {
+          const failure = {
+            reason: r.reason,
+            message: r.error,
+            ...(r.movedTo ? { movedTo: r.movedTo } : {})
+          }
+          breaker.recordFailure(host, failure)
+        } else if (!r.error) {
+          breaker.recordSuccess(host)
+        }
+      }
+    }
+    const after = db.getItem(it.id) as Item | undefined
+    if (!after) continue
     results.push(r)
-    if (r.latest > before && r.latest > it.current) {
-      fresh.push({ item: db.getItem(it.id), from: before, to: r.latest })
+    if (r.latest > before && r.latest > after.current) {
+      fresh.push({ item: after, from: before, to: r.latest })
     }
   }
   return { results, fresh }

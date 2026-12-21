@@ -3,51 +3,29 @@ import type { CheerioAPI } from 'cheerio'
 import type { Item, ImportResult, ItemType } from '../shared/types'
 import { fetchRendered, withPage, fetchImageDataUrl } from './browser'
 import { isMangaDex, importMangaDex, mangadexLatest } from './mangadex'
-import { latestFor } from './nettruyen'
-
-// Matches "Chapter 123", "Chương 1234", "Chap 12.5", "Ch.7", "Tập 9", "Episode 3", "Ep 12"
-const CHAP_RE =
-  /(?:chapter|chuong|chương|chap|ch|tap|tập|episode|ep)\s*[:.#-]?\s*(\d{1,5}(?:[.,]\d{1,2})?)/gi
+import { HOST as NETTRUYEN_HOST, latestFor } from './nettruyen'
+import {
+  chapterNumFromUrl,
+  cleanTitle,
+  lastPageUrl,
+  latestFromAnchors,
+  movedUrlFor,
+  sameSite,
+  seriesUrlFromGeneric
+} from './parse'
+import { SourceError, toSourceError } from './source-error'
 
 // Render in a hidden Chromium window: clears Cloudflare + runs JS-rendered pages.
 async function fetchHtml(url: string): Promise<string> {
   return fetchRendered(url)
 }
 
-/** Highest chapter/episode number found in the page's links + body text. */
-function scanMaxChapter($: CheerioAPI): number {
-  const haystacks: string[] = []
-  $('a').each((_, el) => {
-    const t = $(el).text().trim()
-    if (t) haystacks.push(t)
-  })
-  haystacks.push($('body').text())
-
-  let max = 0
-  for (const text of haystacks) {
-    let m: RegExpExecArray | null
-    CHAP_RE.lastIndex = 0
-    while ((m = CHAP_RE.exec(text)) !== null) {
-      const n = parseFloat(m[1].replace(',', '.'))
-      if (Number.isFinite(n) && n > max && n < 100000) max = n
-    }
+async function fetchResponse(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(25_000) })
+  } catch (e) {
+    throw toSourceError(e)
   }
-  return max
-}
-
-/** Pull a chapter/episode number out of a chapter URL, e.g. .../chapter-870-... -> 870 */
-function chapterNumFromUrl(url: string): number {
-  const path = (() => {
-    try {
-      return new URL(url).pathname
-    } catch {
-      return url
-    }
-  })()
-  const m =
-    path.match(/(?:chapter|chuong|chương|chap|tap|tập|episode|ep)[-_/ ]?(\d{1,6}(?:[.,]\d{1,2})?)/i) ||
-    path.match(/[-_/](\d{1,6}(?:[.,]\d{1,2})?)(?:\.html?)?$/i)
-  return m ? parseFloat(m[1].replace(',', '.')) : 0
 }
 
 function resolveUrl(src: string | undefined, base: string): string | null {
@@ -59,69 +37,83 @@ function resolveUrl(src: string | undefined, base: string): string | null {
   }
 }
 
-/** Clean a <title> / og:title into a series name (strip "Chapter N", site suffix). */
-function cleanTitle(raw: string): string {
-  return raw
-    .replace(/\s*[-–|»].*$/, '') // drop everything after first separator (usually site name / chapter)
-    .replace(/\s*chapter\s*\d+.*$/i, '')
-    .replace(/\s*ch[ăa]p?\s*\d+.*$/i, '')
-    .trim()
-}
-
-/** Highest `?page=N` value linked on a chapter-list page (pagination "Last"). */
-function lastPageUrl($: CheerioAPI, seriesUrl: string): string | null {
-  let last = 0
-  $('a[href*="page="]').each((_, e) => {
-    const m = ($(e).attr('href') || '').match(/[?&]page=(\d+)/)
-    if (m) last = Math.max(last, parseInt(m[1], 10))
-  })
-  if (last <= 1) return null
-  const u = new URL(seriesUrl)
-  u.searchParams.set('page', String(last))
-  return u.href
-}
-
 /**
  * Latest chapter from a series page. Page 1 often lists OLDEST chapters first, so
  * also scan the last pagination page (newest) and take the max of both.
  */
 async function latestFromSeriesHtml(html: string, seriesUrl: string): Promise<number> {
   const $ = cheerio.load(html)
-  let max = scanMaxChapter($)
+  let max = latestFromAnchors($, seriesUrl) ?? 0
   const lastUrl = lastPageUrl($, seriesUrl)
   if (lastUrl) {
+    let lastHtml = ''
     try {
-      max = Math.max(max, scanMaxChapter(cheerio.load(await fetchHtml(lastUrl))))
-    } catch {
-      /* last page may fail — keep page-1 result */
+      lastHtml = await fetchHtml(lastUrl)
+    } catch (e) {
+      throw toSourceError(e)
     }
+    const lastMax = latestFromAnchors(cheerio.load(lastHtml), seriesUrl) ?? 0
+    max = Math.max(max, lastMax)
   }
   return max
 }
 
 export async function scanSeriesLatest(seriesUrl: string): Promise<number> {
-  return latestFromSeriesHtml(await fetchHtml(seriesUrl), seriesUrl)
+  const html = await fetchHtml(seriesUrl)
+  const max = await latestFromSeriesHtml(html, seriesUrl)
+  if (!(max > 0)) throw new SourceError('no_data', 'Không tìm thấy chương nào')
+  return max
 }
 
 /** Fetch latest chapter/episode count from AniList by media id. */
 export async function scrapeAniList(anilistId: number, isMovie: boolean): Promise<number> {
   const q = `query($id:Int){Media(id:$id){chapters episodes nextAiringEpisode{episode}}}`
-  const res = await fetch('https://graphql.anilist.co', {
+  const res = await fetchResponse('https://graphql.anilist.co', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ query: q, variables: { id: anilistId } })
   })
-  if (!res.ok) throw new Error(`AniList HTTP ${res.status}`)
-  const j = (await res.json()) as {
-    data?: { Media?: { chapters: number | null; episodes: number | null; nextAiringEpisode: { episode: number } | null } }
+  if (!res.ok) throw new SourceError('http', `AniList trả về lỗi HTTP ${res.status}`)
+  type AniListResp = {
+    data?: {
+      Media?: {
+        chapters: number | null
+        episodes: number | null
+        nextAiringEpisode: { episode: number } | null
+      }
+    }
+  }
+  let j: AniListResp = {}
+  try {
+    j = (await res.json()) as AniListResp
+  } catch (e) {
+    throw toSourceError(e)
   }
   const m = j.data?.Media
-  if (!m) return 0
+  if (!m) throw new SourceError('no_count', 'AniList không có tổng số chương')
+  let n = 0
   if (isMovie) {
-    if (m.nextAiringEpisode) return Math.max(0, m.nextAiringEpisode.episode - 1)
-    return m.episodes ?? 0
+    if (m.nextAiringEpisode) n = Math.max(0, m.nextAiringEpisode.episode - 1)
+    else n = m.episodes ?? 0
+  } else {
+    n = m.chapters ?? 0
   }
-  return m.chapters ?? 0
+  if (!(n > 0)) throw new SourceError('no_count', 'AniList không có tổng số chương')
+  return n
+}
+
+function hasLoginError(e: unknown): boolean {
+  if (e instanceof SourceError) {
+    return e.reason === 'login' || /NOT_LOGGED_IN/.test(e.message)
+  }
+  const msg = e instanceof Error ? e.message : String(e)
+  return /NOT_LOGGED_IN/.test(msg)
+}
+
+function isNotFollowedError(e: unknown): boolean {
+  if (e instanceof SourceError) return false
+  const msg = e instanceof Error ? e.message : String(e)
+  return /not in followed list/i.test(msg)
 }
 
 export async function scrapeLatest(item: Item): Promise<number> {
@@ -130,22 +122,50 @@ export async function scrapeLatest(item: Item): Promise<number> {
   }
   // nettruyen: read the account's followed list (one fetch for all comics) instead of
   // loading 100+ series pages
-  if (item.adapter === 'nettruyen' && item.source_url) {
+  if (
+    item.adapter === 'nettruyen' &&
+    item.source_url &&
+    sameSite(item.source_url, NETTRUYEN_HOST)
+  ) {
+    const sourceUrl = item.source_url
+    let n = 0
+    let notFollowed = false
     try {
-      return await latestFor(item.source_url)
+      n = await latestFor(sourceUrl)
     } catch (e) {
-      // session expired → don't fall back to (slow) page scraping for every comic
-      if (String(e).includes('NOT_LOGGED_IN')) throw e
-      /* unfollowed/unknown comic — fall back to scraping its page */
+      if (e instanceof SourceError && e.reason === 'moved') {
+        throw new SourceError(
+          'moved',
+          e.message,
+          e.movedTo ? movedUrlFor(sourceUrl, e.movedTo) : e.movedTo
+        )
+      }
+      if (hasLoginError(e)) {
+        throw new SourceError('login', 'Phiên đăng nhập NetTruyen đã hết hạn')
+      }
+      if (isNotFollowedError(e)) notFollowed = true
+      else throw toSourceError(e)
+    }
+    if (!notFollowed) {
+      if (n > 0) return n
+      throw new SourceError('no_data', 'Không tìm thấy chương nào')
     }
   }
-  if (item.source_url && isMangaDex(new URL(item.source_url).host)) {
-    const id = item.source_url.match(/title\/([0-9a-f-]{36})/i)?.[1]
-    if (id) return mangadexLatest(id)
+  if (item.source_url) {
+    let host = ''
+    try {
+      host = new URL(item.source_url).host
+    } catch {
+      host = ''
+    }
+    if (isMangaDex(host)) {
+      const id = item.source_url.match(/title\/([0-9a-f-]{36})/i)?.[1]
+      if (id) return mangadexLatest(id)
+    }
   }
   if (item.source_url) return scanSeriesLatest(item.source_url)
   if (item.anilist_id) return scrapeAniList(item.anilist_id, item.type === 'movie')
-  throw new Error('No source_url or anilist_id to refresh from')
+  throw new SourceError('no_data', 'Không có nguồn để quét')
 }
 
 // ---------------------------------------------------------------------------
@@ -212,7 +232,9 @@ export async function nextChapterUrl(url: string, dir: 'next' | 'prev'): Promise
          })()`
       )
       .catch(() => null)
-    return (href as string | null) || null
+    const out = (href as string | null) || null
+    if (!out || !sameSite(out, url)) return null
+    return out
   })
 }
 
@@ -259,8 +281,7 @@ export async function importFromUrl(url: string): Promise<ImportResult> {
 
   // Generic fallback: load the guessed series page (cover/title live there, not on the
   // chapter page). Fall back to the chapter page's OpenGraph if the guess fails.
-  const segs = u.pathname.split('/').filter(Boolean)
-  const seriesUrl = segs.length > 1 ? `${u.origin}/${segs.slice(0, -1).join('/')}` : u.origin
+  const seriesUrl = seriesUrlFromGeneric(u)
   const type: ItemType = /novel|light|truyen-chu|webnovel|wuxia/i.test(u.href) ? 'ln' : 'comic'
 
   const fromSeries = async (): Promise<ImportResult> =>
@@ -298,6 +319,10 @@ export async function importFromUrl(url: string): Promise<ImportResult> {
   try {
     return await fromSeries()
   } catch {
-    return fromChapter()
+    try {
+      return await fromChapter()
+    } catch (e) {
+      throw e instanceof SourceError ? e : toSourceError(e)
+    }
   }
 }

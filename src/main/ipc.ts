@@ -3,10 +3,16 @@ import { writeFile, readFile } from 'fs/promises'
 import * as db from './db'
 import { searchAniList } from './anilist'
 import { importFromUrl, nextChapterUrl } from './scraper'
+import { chapterNumFromUrl } from './parse'
 import * as nt from './nettruyen'
-import { refreshOne, refreshAllCore } from './refresh'
+import { refreshOne } from './refresh'
 import { getSettings, setSettings } from './settings'
-import { restartScheduler } from './scheduler'
+import {
+  restartScheduler,
+  runRefresh,
+  emitItemsChanged,
+  emitBadgeChanged
+} from './scheduler'
 import type { Item, NewItem, ItemType, Settings } from '../shared/types'
 
 const EXPORT_FIELDS: (keyof Item)[] = [
@@ -34,15 +40,30 @@ export type AutostartFn = (enabled: boolean) => void
 export function registerIpc(applyAutostart: AutostartFn): void {
   ipcMain.handle('list', () => db.listItems())
 
-  ipcMain.handle('add', (_e, item: NewItem) => db.addItem(item))
+  ipcMain.handle('add', (_e, item: NewItem) => {
+    const added = db.addItem(item)
+    emitBadgeChanged()
+    return added
+  })
 
-  ipcMain.handle('update', (_e, id: number, patch: Partial<Item>) => db.updateItem(id, patch))
+  ipcMain.handle('update', (_e, id: number, patch: Partial<Item>) => {
+    const updated = db.updateItem(id, patch)
+    emitBadgeChanged()
+    return updated
+  })
 
-  ipcMain.handle('remove', (_e, id: number) => db.removeItem(id))
+  ipcMain.handle('remove', (_e, id: number) => {
+    db.removeItem(id)
+    emitBadgeChanged()
+  })
 
-  ipcMain.handle('setProgress', (_e, id: number, current: number, label?: string | null) =>
-    db.updateItem(id, { current, current_label: label ?? null })
-  )
+  ipcMain.handle('setProgress', (_e, id: number, current: number, label?: string | null) => {
+    const patch: Partial<Item> = { current }
+    if (label !== undefined) patch.current_label = label
+    const updated = db.updateItem(id, patch)
+    emitBadgeChanged()
+    return updated
+  })
 
   ipcMain.handle('searchAniList', (_e, query: string, type: ItemType) => searchAniList(query, type))
 
@@ -53,15 +74,18 @@ export function registerIpc(applyAutostart: AutostartFn): void {
   // Follow the on-page next/prev link, sync progress + read_url. Optionally open it.
   ipcMain.handle('gotoChapter', async (_e, id: number, dir: 'next' | 'prev', open = false) => {
     const it = db.getItem(id)
-    if (!it.read_url) throw new Error('No chapter link set yet')
+    if (!it.read_url) throw new Error('Chưa có link chương để đọc')
     const url = await nextChapterUrl(it.read_url, dir)
-    if (!url) throw new Error(dir === 'next' ? 'No next chapter yet' : 'No previous chapter')
-    const next = Math.max(0, it.current + (dir === 'next' ? 1 : -1))
+    if (!url) throw new Error(dir === 'next' ? 'Chưa có chương tiếp theo' : 'Chưa có chương trước đó')
+    const chapterNum = chapterNumFromUrl(url)
+    const next =
+      chapterNum > 0 ? chapterNum : Math.max(0, it.current + (dir === 'next' ? 1 : -1))
     const updated = db.updateItem(id, {
       read_url: url,
       current: next,
       latest: Math.max(it.latest, next)
     })
+    emitBadgeChanged()
     if (open) await shell.openExternal(url)
     return updated
   })
@@ -112,13 +136,18 @@ export function registerIpc(applyAutostart: AutostartFn): void {
       seen.add(key)
       added++
     }
+    if (added > 0) emitBadgeChanged()
     return { ok: true, added, skipped }
   })
 
-  ipcMain.handle('refresh', async (_e, id: number) => refreshOne(db.getItem(id)))
+  ipcMain.handle('refresh', async (_e, id: number) => {
+    const r = await refreshOne(db.getItem(id))
+    emitBadgeChanged()
+    return r
+  })
 
   ipcMain.handle('refreshAll', async () => {
-    const { results } = await refreshAllCore({ respectMute: false })
+    const { results } = await runRefresh({ respectMute: false })
     return results
   })
 
@@ -156,7 +185,7 @@ export function registerIpc(applyAutostart: AutostartFn): void {
   ipcMain.handle('ntSync', async () => {
     const res = await nt.syncFollowed()
     // background notification badge is derived from the list — nudge the renderer
-    BrowserWindow.getAllWindows()[0]?.webContents.send('items-changed', 0)
+    emitItemsChanged(0)
     return res
   })
 }

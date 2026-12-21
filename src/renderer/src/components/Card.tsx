@@ -11,6 +11,8 @@ export default function Card({
 }): JSX.Element {
   const newCount = Math.max(0, Math.floor(item.latest - item.current))
   const pct = item.total ? Math.min(100, (item.current / item.total) * 100) : 0
+  const showWarning =
+    item.fail_count >= 2 || item.check_reason === 'moved' || item.check_reason === 'gone'
 
   return (
     <button className="card" onClick={() => onClick(item)} title={item.title}>
@@ -23,6 +25,11 @@ export default function Card({
         {newCount > 0 && !item.muted && <span className="badge">+{newCount}</span>}
         {item.status === 'completed' && <span className="badge done">✓</span>}
         {item.muted ? <span className="badge mute">🔕</span> : null}
+        {showWarning ? (
+          <span className="badge warn" title={item.check_error ?? ''}>
+            ⚠
+          </span>
+        ) : null}
       </div>
       <div className="card-meta">
         <div className="card-title">{item.title}</div>

@@ -4,7 +4,13 @@ import { initDb, closeDb, listItems } from './db'
 import { registerIpc } from './ipc'
 import { createTray, trayIcon, setTrayBadge } from './tray'
 import { getSettings } from './settings'
-import { startScheduler, stopScheduler, runBackgroundRefresh, onItemsChanged } from './scheduler'
+import {
+  startScheduler,
+  stopScheduler,
+  runRefresh,
+  onItemsChanged,
+  onBadgeChanged
+} from './scheduler'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -94,7 +100,9 @@ app.whenReady().then(() => {
 
   tray = createTray(
     () => mainWindow,
-    () => runBackgroundRefresh().then(() => mainWindow?.webContents.send('items-changed', 0))
+    () => {
+      runRefresh({ respectMute: true }).catch(() => {})
+    }
   )
 
   // background refresh → reload renderer + update tray badge
@@ -102,6 +110,7 @@ app.whenReady().then(() => {
     updateBadge()
     mainWindow?.webContents.send('items-changed', n)
   })
+  onBadgeChanged(updateBadge)
   startScheduler()
   updateBadge()
 

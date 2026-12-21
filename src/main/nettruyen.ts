@@ -3,9 +3,11 @@ import type { Session } from 'electron'
 import * as cheerio from 'cheerio'
 import * as db from './db'
 import { fetchImageNode } from './browser'
+import { sameSite } from './parse'
+import { SourceError, toSourceError } from './source-error'
 import type { Item, NetTruyenSyncResult } from '../shared/types'
 
-const HOST = 'https://nettruyen.gg'
+export const HOST = 'https://nettruyen.gg'
 const PARTITION = 'persist:nettruyen'
 const COOKIE_KEY = 'nt_cookie'
 const FOLLOWED_PATH = '/Secure/ComicFollowed.aspx'
@@ -13,7 +15,7 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0'
 
 // matches "Chapter 123", "Chuong 100", "Chap 12.5", "Chương 3"
-const CHAP_RE = /(?:chapter|chuong|chương|chap|ch)[\s.:#-]*(\d{1,5}(?:[.,]\d{1,3})?)/i
+const CHAP_RE = /(?:chapter|chuong|chương|chap|ch)[\s.:#_-]*(\d{1,5}(?:[.,]\d{1,3})?)/i
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const num = (v: unknown): number => {
@@ -91,8 +93,40 @@ async function httpGet(path: string, cookie: string | null): Promise<HttpResult>
     Referer: `${HOST}/trang-chu`
   }
   if (cookie) headers['Cookie'] = cookie
-  const res = await fetch(`${HOST}${path}`, { headers, redirect: 'manual' })
-  return { status: res.status, body: await res.text(), location: res.headers.get('location') }
+  let res: Response | null = null
+  try {
+    res = await fetch(`${HOST}${path}`, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(25_000)
+    })
+  } catch (e) {
+    throw toSourceError(e)
+  }
+  if (!res) throw new SourceError('unreachable', 'Không thể kết nối tới trang')
+  const location = res.headers.get('location')
+  if (res.status >= 300 && res.status < 400 && location) {
+    let target: string | null = null
+    try {
+      target = new URL(location, `${HOST}${path}`).href
+    } catch {
+      target = null
+    }
+    if (target && !sameSite(target, HOST)) {
+      throw new SourceError(
+        'moved',
+        `Trang đã chuyển sang ${new URL(target).host}`,
+        target
+      )
+    }
+  }
+  let body = ''
+  try {
+    body = await res.text()
+  } catch (e) {
+    throw toSourceError(e)
+  }
+  return { status: res.status, body, location }
 }
 
 /** Cookie header built from the login window's cookie jar. */
@@ -170,7 +204,9 @@ async function fetchFollowed(cookie: string): Promise<FollowedComic[]> {
   for (let page = 1; page <= totalPages && page <= 50; page++) {
     const r = await httpGet(`${FOLLOWED_PATH}?page=${page}`, cookie)
     if (r.status >= 300 && r.status < 400) throw new Error('NOT_LOGGED_IN')
-    if (r.status !== 200) throw new Error(`HTTP ${r.status} on followed page ${page}`)
+    if (r.status !== 200) {
+      throw new SourceError('http', `Trang trả về lỗi HTTP ${r.status}`)
+    }
     const parsed = parseFollowedPage(r.body)
     if (page === 1) {
       if (!parsed.comics.length && !/comics-followed/.test(r.body)) throw new Error('NOT_LOGGED_IN')
@@ -301,7 +337,7 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
     comics = await fetchFollowed(cookie)
   } catch (e) {
     if (String(e).includes('NOT_LOGGED_IN')) return { ...empty, needLogin: true }
-    return { ...empty, error: String(e) }
+    return { ...empty, error: e instanceof SourceError ? e.message : String(e) }
   }
   if (!comics.length) return { ...empty, ok: true }
 
@@ -310,7 +346,7 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
   const byTitle = new Map<string, Item>()
   for (const it of existing) {
     if (it.source_url) byUrl.set(norm(it.source_url), it)
-    byTitle.set(titleKey(it.title), it)
+    if (it.type === 'comic') byTitle.set(titleKey(it.title), it)
   }
 
   // only download covers for comics that will actually be inserted

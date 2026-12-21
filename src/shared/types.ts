@@ -1,3 +1,5 @@
+import type { FailReason } from '../main/source-error'
+
 export type ItemType = 'movie' | 'ln' | 'comic'
 export type Status = 'watching' | 'completed' | 'paused' | 'plan'
 
@@ -22,6 +24,11 @@ export interface Item {
   created_at: number
   updated_at: number
   last_checked: number | null
+  check_error: string | null
+  check_reason: FailReason | null
+  moved_to: string | null
+  fail_count: number
+  last_ok: number | null
 }
 
 export interface Settings {
@@ -82,6 +89,8 @@ export interface RefreshResult {
   latest: number
   changed: boolean
   error?: string
+  reason?: FailReason
+  movedTo?: string
 }
 
 // API surface exposed on window.api via preload

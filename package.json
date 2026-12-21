@@ -9,7 +9,9 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "package": "electron-vite build && electron-builder --dir",
-    "dist": "electron-vite build && electron-builder --win"
+    "dist": "electron-vite build && electron-builder --win",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "cheerio": "^1.0.0",

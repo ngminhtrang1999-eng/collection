@@ -19,6 +19,7 @@ const hasNew = (i: Item): boolean => i.latest > i.current
 function matchFilter(i: Item, f: Filter): boolean {
   if (f === 'all') return true
   if (f === 'new') return hasNew(i)
+  if (f === 'error') return !!i.check_error
   return i.status === f
 }
 
@@ -46,15 +47,27 @@ export default function App(): JSX.Element {
     setItems(await window.api.list())
   }, [])
 
-  const refreshAll = useCallback(async () => {
-    setRefreshing(true)
-    try {
-      await window.api.refreshAll()
-      await reload()
-    } finally {
-      setRefreshing(false)
-    }
-  }, [reload])
+  const refreshAll = useCallback(
+    async (manual = false) => {
+      setRefreshing(true)
+      try {
+        const results = await window.api.refreshAll()
+        await reload()
+        if (manual) {
+          const checked = results.length
+          const fresh = results.filter((r) => r.changed).length
+          const failed = results.filter((r) => !!r.error).length
+          toast(
+            `Đã kiểm tra ${checked} mục: ${fresh} có chương mới, ${failed} lỗi`,
+            failed > 0 ? 'error' : 'success'
+          )
+        }
+      } finally {
+        setRefreshing(false)
+      }
+    },
+    [reload]
+  )
 
   // initial load, then auto-fetch latest chapters in background
   useEffect(() => {
@@ -68,6 +81,7 @@ export default function App(): JSX.Element {
     const c: Record<Filter, number> = {
       all: items.length,
       new: 0,
+      error: 0,
       watching: 0,
       plan: 0,
       paused: 0,
@@ -75,6 +89,7 @@ export default function App(): JSX.Element {
     }
     for (const i of items) {
       if (hasNew(i)) c.new++
+      if (i.check_error) c.error++
       if (i.status in c) c[i.status as Filter]++
     }
     return c
@@ -155,7 +170,7 @@ export default function App(): JSX.Element {
           <button className="btn ghost" onClick={doExport} title="Export to a backup file">
             ⬆ Export
           </button>
-          <button className="btn ghost" onClick={refreshAll} disabled={refreshing}>
+          <button className="btn ghost" onClick={() => refreshAll(true)} disabled={refreshing}>
             {refreshing ? 'Scanning…' : '↻ Check for updates'}
           </button>
           <button className="btn ghost" onClick={() => setShowSettings(true)} title="Settings">

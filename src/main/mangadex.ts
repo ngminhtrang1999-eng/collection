@@ -1,5 +1,6 @@
 import { fetchImageNode } from './browser'
 import type { ImportResult } from '../shared/types'
+import { SourceError, toSourceError } from './source-error'
 
 const API = 'https://api.mangadex.org'
 const UPLOADS = 'https://uploads.mangadex.org'
@@ -11,10 +12,30 @@ function idFromPath(pathname: string, kind: 'chapter' | 'title'): string | null 
   return m ? m[1] : null
 }
 
+async function fetchJsonResponse(url: string): Promise<Response> {
+  try {
+    return await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(25_000)
+    })
+  } catch (e) {
+    throw toSourceError(e)
+  }
+}
+
 async function getJson(url: string): Promise<Record<string, unknown>> {
-  const r = await fetch(url, { headers: { Accept: 'application/json' } })
-  if (!r.ok) throw new Error(`MangaDex HTTP ${r.status}`)
-  return (await r.json()) as Record<string, unknown>
+  const r = await fetchJsonResponse(url)
+  if (!r.ok) {
+    if (r.status === 404 || r.status === 410) {
+      throw new SourceError('gone', 'Không tìm thấy dữ liệu MangaDex')
+    }
+    throw new SourceError('http', `MangaDex trả về lỗi HTTP ${r.status}`)
+  }
+  try {
+    return (await r.json()) as Record<string, unknown>
+  } catch (e) {
+    throw toSourceError(e)
+  }
 }
 
 interface Rel {
@@ -25,20 +46,17 @@ interface Rel {
 
 /** Highest chapter number for a manga (English-ish aggregate). */
 export async function mangadexLatest(mangaId: string): Promise<number> {
-  try {
-    const j = await getJson(`${API}/manga/${mangaId}/aggregate`)
-    const volumes = (j.volumes ?? {}) as Record<string, { chapters: Record<string, unknown> }>
-    let max = 0
-    for (const vol of Object.values(volumes)) {
-      for (const ch of Object.keys(vol.chapters ?? {})) {
-        const n = parseFloat(ch)
-        if (Number.isFinite(n) && n > max) max = n
-      }
+  const j = await getJson(`${API}/manga/${mangaId}/aggregate`)
+  const volumes = (j.volumes ?? {}) as Record<string, { chapters: Record<string, unknown> }>
+  let max = 0
+  for (const vol of Object.values(volumes)) {
+    for (const ch of Object.keys(vol.chapters ?? {})) {
+      const n = parseFloat(ch)
+      if (Number.isFinite(n) && n > max) max = n
     }
-    return max
-  } catch {
-    return 0
   }
+  if (!(max > 0)) throw new SourceError('no_data', 'Không tìm thấy chương nào')
+  return max
 }
 
 export async function importMangaDex(url: string): Promise<ImportResult> {
@@ -71,14 +89,19 @@ export async function importMangaDex(url: string): Promise<ImportResult> {
   }
 
   const lastCh = parseFloat(m.attributes.lastChapter ?? '') || 0
-  const latest = Math.max(current, lastCh, await mangadexLatest(mangaId))
+  let latest = Math.max(current, lastCh)
+  try {
+    latest = Math.max(latest, await mangadexLatest(mangaId))
+  } catch {
+    /* aggregate call may fail — fall back to current / lastChapter */
+  }
 
   return {
     type: 'comic',
     title,
     cover_url: cover,
     source_url: `https://mangadex.org/title/${mangaId}`,
-    read_url: url,
+    read_url: chapterId ? url : null,
     current,
     latest,
     total: null

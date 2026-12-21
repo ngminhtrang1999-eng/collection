@@ -1,26 +1,41 @@
 import { Notification, BrowserWindow } from 'electron'
-import { refreshAllCore, type FreshHit } from './refresh'
+import { refreshAllCore, type FreshHit, type RefreshOutcome } from './refresh'
 import { getSettings } from './settings'
 
 let timer: ReturnType<typeof setInterval> | null = null
-let running = false
+let running: Promise<RefreshOutcome> | null = null
 let onChanged: ((newCount: number) => void) | null = null
+let onBadge: (() => void) | null = null
 
 export function onItemsChanged(fn: (n: number) => void): void {
   onChanged = fn
 }
 
+export function onBadgeChanged(fn: () => void): void {
+  onBadge = fn
+}
+
+export function emitItemsChanged(newCount: number = 0): void {
+  onChanged?.(newCount)
+}
+
+export function emitBadgeChanged(): void {
+  onBadge?.()
+}
+
 function notify(fresh: FreshHit[]): void {
+  const items = fresh.filter((f) => !f.item.muted)
+  if (!items.length) return
   if (!Notification.isSupported()) return
   const n =
-    fresh.length === 1
+    items.length === 1
       ? new Notification({
-          title: fresh[0].item.title,
-          body: `New chapter ${fresh[0].to} is out`
+          title: items[0].item.title,
+          body: `Đã có chương mới: ${items[0].to}`
         })
       : new Notification({
-          title: `${fresh.length} titles updated`,
-          body: fresh
+          title: `${items.length} truyện có chương mới`,
+          body: items
             .slice(0, 5)
             .map((f) => `${f.item.title} → ${f.to}`)
             .join('\n')
@@ -33,18 +48,30 @@ function notify(fresh: FreshHit[]): void {
   n.show()
 }
 
-/** Run one background pass: refresh non-muted items, notify on new chapters. */
-export async function runBackgroundRefresh(): Promise<number> {
-  if (running) return 0
-  running = true
-  try {
-    const { fresh } = await refreshAllCore({ respectMute: true })
-    if (fresh.length && getSettings().notifications) notify(fresh)
-    onChanged?.(fresh.length)
-    return fresh.length
-  } finally {
-    running = false
-  }
+function mainWindowActive(): boolean {
+  return BrowserWindow.getAllWindows().some((w) => w.isVisible() && w.isFocused())
+}
+
+/** One shared refresh run for IPC, scheduler, and tray. */
+export function runRefresh(opts: { respectMute?: boolean } = {}): Promise<RefreshOutcome> {
+  if (running) return running
+  running = (async (): Promise<RefreshOutcome> => {
+    try {
+      const outcome = await refreshAllCore({ respectMute: opts.respectMute })
+      if (
+        outcome.fresh.length > 0 &&
+        getSettings().notifications &&
+        !mainWindowActive()
+      ) {
+        notify(outcome.fresh)
+      }
+      emitItemsChanged(outcome.fresh.length)
+      return outcome
+    } finally {
+      running = null
+    }
+  })()
+  return running
 }
 
 export function startScheduler(): void {
@@ -52,7 +79,7 @@ export function startScheduler(): void {
   const mins = getSettings().refreshMinutes
   if (mins > 0) {
     timer = setInterval(() => {
-      runBackgroundRefresh().catch(() => {})
+      runRefresh({ respectMute: true }).catch(() => {})
     }, mins * 60_000)
   }
 }
