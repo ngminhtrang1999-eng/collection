@@ -4,6 +4,8 @@ import * as db from './db'
 import { searchAniList } from './anilist'
 import { importFromUrl, nextChapterUrl } from './scraper'
 import { chapterNumFromUrl } from './parse'
+import { safeHttpUrl } from './safe-url'
+import { parseBackup } from './import-data'
 import * as nt from './nettruyen'
 import { refreshOne } from './refresh'
 import { getSettings, setSettings } from './settings'
@@ -28,12 +30,17 @@ const EXPORT_FIELDS: (keyof Item)[] = [
   'current_label',
   'latest',
   'total',
-  'note'
+  'note',
+  'muted',
+  'created_at',
+  'updated_at'
 ]
 
 function dedupeKey(i: { type: string; title: string }): string {
   return `${i.type}::${i.title.trim().toLowerCase()}`
 }
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 export type AutostartFn = (enabled: boolean) => void
 
@@ -67,14 +74,22 @@ export function registerIpc(applyAutostart: AutostartFn): void {
 
   ipcMain.handle('searchAniList', (_e, query: string, type: ItemType) => searchAniList(query, type))
 
-  ipcMain.handle('importUrl', (_e, url: string) => importFromUrl(url))
+  ipcMain.handle('importUrl', (_e, url: string) => {
+    const safe = safeHttpUrl(url)
+    if (!safe) throw new Error('Link không hợp lệ')
+    return importFromUrl(safe)
+  })
 
-  ipcMain.handle('openExternal', (_e, url: string) => shell.openExternal(url))
+  ipcMain.handle('openExternal', (_e, url: string) => {
+    const safe = safeHttpUrl(url)
+    if (!safe) throw new Error('Link không hợp lệ')
+    return shell.openExternal(safe)
+  })
 
   // Follow the on-page next/prev link, sync progress + read_url. Optionally open it.
   ipcMain.handle('gotoChapter', async (_e, id: number, dir: 'next' | 'prev', open = false) => {
     const it = db.getItem(id)
-    if (!it.read_url) throw new Error('Chưa có link chương để đọc')
+    if (!it?.read_url) throw new Error('Chưa có link chương để đọc')
     const url = await nextChapterUrl(it.read_url, dir)
     if (!url) throw new Error(dir === 'next' ? 'Chưa có chương tiếp theo' : 'Chưa có chương trước đó')
     const chapterNum = chapterNumFromUrl(url)
@@ -86,7 +101,11 @@ export function registerIpc(applyAutostart: AutostartFn): void {
       latest: Math.max(it.latest, next)
     })
     emitBadgeChanged()
-    if (open) await shell.openExternal(url)
+    if (open) {
+      const safe = safeHttpUrl(url)
+      if (!safe) throw new Error('Link không hợp lệ')
+      await shell.openExternal(safe)
+    }
     return updated
   })
 
@@ -103,7 +122,7 @@ export function registerIpc(applyAutostart: AutostartFn): void {
       for (const f of EXPORT_FIELDS) o[f] = it[f]
       return o
     })
-    const payload = { app: 'collection', version: 1, exported_at: Date.now(), items }
+    const payload = { app: 'collection', version: 2, exported_at: Date.now(), items }
     await writeFile(filePath, JSON.stringify(payload, null, 2), 'utf-8')
     return { ok: true, count: items.length, file: filePath }
   })
@@ -115,33 +134,43 @@ export function registerIpc(applyAutostart: AutostartFn): void {
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
-    if (canceled || !filePaths[0]) return { ok: false, added: 0, skipped: 0 }
-    const raw = await readFile(filePaths[0], 'utf-8')
-    const parsed = JSON.parse(raw)
-    const incoming: NewItem[] = Array.isArray(parsed) ? parsed : (parsed.items ?? [])
+    if (canceled || !filePaths[0]) return { ok: false, added: 0, skipped: 0, invalid: 0 }
+    let incoming: NewItem[] = []
+    let invalid = 0
+    try {
+      const raw = await readFile(filePaths[0], 'utf-8')
+      const parsed = parseBackup(raw)
+      incoming = parsed.items
+      invalid = parsed.invalid
+    } catch (err) {
+      return { ok: false, added: 0, skipped: 0, invalid: 0, error: message(err) }
+    }
     const seen = new Set(db.listItems().map(dedupeKey))
-    let added = 0
+    const fresh: NewItem[] = []
     let skipped = 0
     for (const it of incoming) {
-      if (!it || !it.type || !it.title) {
-        skipped++
-        continue
-      }
       const key = dedupeKey(it)
       if (seen.has(key)) {
         skipped++
         continue
       }
-      db.addItem(it)
       seen.add(key)
-      added++
+      fresh.push(it)
     }
-    if (added > 0) emitBadgeChanged()
-    return { ok: true, added, skipped }
+    try {
+      // one transaction: either the whole import lands or nothing does
+      const added = db.addItems(fresh).length
+      if (added > 0) emitBadgeChanged()
+      return { ok: true, added, skipped, invalid }
+    } catch (err) {
+      return { ok: false, added: 0, skipped, invalid, error: message(err) }
+    }
   })
 
   ipcMain.handle('refresh', async (_e, id: number) => {
-    const r = await refreshOne(db.getItem(id))
+    const it = db.getItem(id)
+    if (!it) throw new Error('Không tìm thấy mục này')
+    const r = await refreshOne(it)
     emitBadgeChanged()
     return r
   })

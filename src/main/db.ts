@@ -1,14 +1,103 @@
 import { Database } from 'node-sqlite3-wasm'
 import { app } from 'electron'
-import { join } from 'path'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync
+} from 'fs'
+import { dirname, join } from 'path'
+import { backupName, filesToPrune } from './backup-policy'
 import type { Item, NewItem } from '../shared/types'
 
-let db: Database
+const KEEP_BACKUPS = 7
+
+let db: Database | null = null
+
+/**
+ * One snapshot per day, taken before the database is opened (opening runs the migrations).
+ * Never throws: a failed backup must not stop the app from starting.
+ */
+function dailyBackup(file: string): void {
+  try {
+    if (!existsSync(file)) return
+    const dir = join(dirname(file), 'backups')
+    const name = backupName(new Date())
+    if (!existsSync(join(dir, name))) {
+      mkdirSync(dir, { recursive: true })
+      replayJournal(file)
+      // copy under a temp name + rename: an interrupted copy must not count as today's backup
+      const tmp = join(dir, `${name}.tmp`)
+      try {
+        copyFileSync(file, tmp)
+        renameSync(tmp, join(dir, name))
+      } catch (e) {
+        try {
+          unlinkSync(tmp)
+        } catch {
+          /* nothing to clean up; a leftover .tmp is overwritten next time */
+        }
+        throw e
+      }
+    }
+    pruneBackups(dir)
+  } catch (e) {
+    console.warn('backup failed:', e)
+  }
+}
+
+/**
+ * A crash mid-write leaves a non-empty `collection.db-journal` beside the database, and a
+ * plain copy of that pair is not a readable snapshot. Opening the file + reading the schema
+ * makes SQLite roll the unfinished transaction back, so what is left to copy is consistent.
+ */
+function replayJournal(file: string): void {
+  let size = 0
+  try {
+    size = statSync(`${file}-journal`).size
+  } catch {
+    return // no journal: the file is already consistent
+  }
+  if (size <= 0) return
+  let d: Database | null = null
+  try {
+    d = new Database(file)
+    d.all('SELECT count(*) FROM sqlite_master')
+  } finally {
+    try {
+      d?.close()
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Delete only old files matching the exact snapshot pattern. */
+function pruneBackups(dir: string): void {
+  let names: string[] = []
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return // no backups directory yet
+  }
+  for (const stale of filesToPrune(names, KEEP_BACKUPS)) {
+    try {
+      unlinkSync(join(dir, stale))
+    } catch {
+      /* vanished meanwhile */
+    }
+  }
+}
 
 export function initDb(): void {
   const file = join(app.getPath('userData'), 'collection.db')
+  dailyBackup(file)
   db = new Database(file)
-  db.exec(`
+  const d = db
+  d.exec(`
     CREATE TABLE IF NOT EXISTS items (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       type          TEXT NOT NULL,
@@ -40,30 +129,48 @@ export function initDb(): void {
     );
   `)
   // migrate older DBs: add columns introduced after first release
-  const cols = db.all('PRAGMA table_info(items)') as unknown as { name: string }[]
+  const cols = d.all('PRAGMA table_info(items)') as unknown as { name: string }[]
   const has = (c: string): boolean => cols.some((x) => x.name === c)
-  if (!has('read_url')) db.run('ALTER TABLE items ADD COLUMN read_url TEXT')
-  if (!has('muted')) db.run('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0')
-  if (!has('check_error')) db.run('ALTER TABLE items ADD COLUMN check_error TEXT')
-  if (!has('check_reason')) db.run('ALTER TABLE items ADD COLUMN check_reason TEXT')
-  if (!has('moved_to')) db.run('ALTER TABLE items ADD COLUMN moved_to TEXT')
+  if (!has('read_url')) d.run('ALTER TABLE items ADD COLUMN read_url TEXT')
+  if (!has('muted')) d.run('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0')
+  if (!has('check_error')) d.run('ALTER TABLE items ADD COLUMN check_error TEXT')
+  if (!has('check_reason')) d.run('ALTER TABLE items ADD COLUMN check_reason TEXT')
+  if (!has('moved_to')) d.run('ALTER TABLE items ADD COLUMN moved_to TEXT')
   if (!has('fail_count')) {
-    db.run('ALTER TABLE items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0')
+    d.run('ALTER TABLE items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0')
   }
-  if (!has('last_ok')) db.run('ALTER TABLE items ADD COLUMN last_ok INTEGER')
+  if (!has('last_ok')) d.run('ALTER TABLE items ADD COLUMN last_ok INTEGER')
 }
 
+/**
+ * Idempotent, and the handle is dropped first: results that land after quit find no
+ * database and do nothing instead of throwing into an already closing app.
+ */
 export function closeDb(): void {
-  if (db) db.close()
+  const d = db
+  db = null
+  if (!d) return
+  try {
+    d.close()
+  } catch (e) {
+    console.warn('close failed:', e)
+  }
+}
+
+export function isOpen(): boolean {
+  return db !== null
 }
 
 // ---- settings (key/value) ----
 export function getSetting(key: string): string | null {
-  const row = db.get('SELECT value FROM settings WHERE key = ?', [key]) as { value: string } | undefined
+  const d = db
+  if (!d) return null
+  const row = d.get('SELECT value FROM settings WHERE key = ?', [key]) as { value: string } | undefined
   return row ? row.value : null
 }
 
 export function setSetting(key: string, value: string): void {
+  if (!db) return
   db.run(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     [key, value]
@@ -71,27 +178,39 @@ export function setSetting(key: string, value: string): void {
 }
 
 export function allSettings(): Record<string, string> {
-  const rows = db.all('SELECT key, value FROM settings') as unknown as { key: string; value: string }[]
+  const d = db
+  if (!d) return {}
+  const rows = d.all('SELECT key, value FROM settings') as unknown as { key: string; value: string }[]
   const out: Record<string, string> = {}
   for (const r of rows) out[r.key] = r.value
   return out
 }
 
 export function listItems(): Item[] {
-  return db.all('SELECT * FROM items ORDER BY updated_at DESC') as unknown as Item[]
+  const d = db
+  if (!d) return []
+  return d.all('SELECT * FROM items ORDER BY updated_at DESC') as unknown as Item[]
 }
 
-export function getItem(id: number): Item {
-  return db.get('SELECT * FROM items WHERE id = ?', [id]) as unknown as Item
+export function getItem(id: number): Item | null {
+  const d = db
+  if (!d) return null
+  return (d.get('SELECT * FROM items WHERE id = ?', [id]) as unknown as Item) ?? null
 }
 
-export function addItem(it: NewItem): Item {
+/** Backups carry their own timestamps; a live add always uses now. */
+const stampValue = (v: number | null | undefined, now: number): number =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : now
+
+export function addItem(it: NewItem): Item | null {
+  const d = db
+  if (!d) return null
   const now = Date.now()
-  const info = db.run(
+  const info = d.run(
     `INSERT INTO items
        (type, title, cover_url, source_url, read_url, anilist_id, adapter, status,
-        current, current_label, latest, total, note, created_at, updated_at, last_checked)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
+        current, current_label, latest, total, note, created_at, updated_at, last_checked, muted)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
     [
       it.type,
       it.title,
@@ -106,11 +225,36 @@ export function addItem(it: NewItem): Item {
       it.latest ?? 0,
       it.total ?? null,
       it.note ?? null,
-      now,
-      now
+      stampValue(it.created_at, now),
+      stampValue(it.updated_at, now),
+      it.muted ? 1 : 0
     ]
   )
   return getItem(Number(info.lastInsertRowid))
+}
+
+/** Every row of one import run in a single transaction — a bad row rolls the batch back. */
+export function addItems(list: NewItem[]): Item[] {
+  const d = db
+  if (!d || !list.length) return []
+  try {
+    d.run('BEGIN')
+    const out: Item[] = []
+    for (const it of list) {
+      const added = addItem(it)
+      if (!added) throw new Error('không ghi được mục vào cơ sở dữ liệu')
+      out.push(added)
+    }
+    d.run('COMMIT')
+    return out
+  } catch (e) {
+    try {
+      d.run('ROLLBACK')
+    } catch {
+      /* transaction already gone */
+    }
+    throw e
+  }
 }
 
 const EDITABLE = [
@@ -140,8 +284,10 @@ export function updateItem(
   id: number,
   patch: Partial<Item>,
   opts: { touch?: boolean } = {}
-): Item {
-  const current = getItem(id) as Item | undefined
+): Item | null {
+  const d = db
+  if (!d) return null
+  const current = getItem(id)
   const currentRecord = current as unknown as Record<string, unknown> | undefined
   const effective: Record<string, unknown> = {}
   for (const k of Object.keys(patch)) {
@@ -169,11 +315,12 @@ export function updateItem(
     const values = keys.map((k) => effective[k])
     if (touch) values.push(Date.now())
     values.push(id)
-    db.run(`UPDATE items SET ${setClause} WHERE id = ?`, values as never)
+    d.run(`UPDATE items SET ${setClause} WHERE id = ?`, values as never)
   }
   return getItem(id)
 }
 
 export function removeItem(id: number): void {
+  if (!db) return
   db.run('DELETE FROM items WHERE id = ?', [id])
 }

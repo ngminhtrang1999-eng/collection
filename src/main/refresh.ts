@@ -4,6 +4,7 @@ import { scrapeLatest } from './scraper'
 import { SourceError, isHostLevel, toSourceError } from './source-error'
 import { HostBreaker, failurePatch, successPatch } from './refresh-policy'
 import { movedUrlFor } from './parse'
+import { appQuitting } from './app-state'
 import type { Item, RefreshResult } from '../shared/types'
 
 export interface FreshHit {
@@ -88,7 +89,8 @@ export async function refreshAllCore(opts: { respectMute?: boolean } = {}): Prom
   const fresh: FreshHit[] = []
   const breaker = new HostBreaker()
   for (const listed of items) {
-    const current = db.getItem(listed.id) as Item | undefined
+    if (appQuitting() || !db.isOpen()) break
+    const current = db.getItem(listed.id)
     if (!current) continue
     if (current.status !== 'watching' && current.status !== 'plan') continue
     const it = current
@@ -125,7 +127,7 @@ export async function refreshAllCore(opts: { respectMute?: boolean } = {}): Prom
         }
       }
     }
-    const after = db.getItem(it.id) as Item | undefined
+    const after = db.getItem(it.id)
     if (!after) continue
     results.push(r)
     if (r.latest > before && r.latest > after.current) {

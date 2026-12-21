@@ -4,6 +4,14 @@ import { toast } from '../toast'
 
 const unit = (t: Item['type']): string => (t === 'movie' ? 'Ep' : 'Ch')
 
+/** The main process only opens http(s) links — a bad one comes back as a rejected call. */
+const openLink = (url: string | null | undefined): void => {
+  if (!url) return
+  window.api
+    .openExternal(url)
+    .catch(() => toast('Không mở được link: link không hợp lệ', 'error'))
+}
+
 const STATUS: { v: Status; label: string }[] = [
   { v: 'watching', label: 'Watching' },
   { v: 'plan', label: 'Plan to' },
@@ -111,7 +119,7 @@ export default function DetailModal({
   }
 
   const openRead = (): void => {
-    if (readLink) window.api.openExternal(readLink)
+    openLink(readLink)
   }
 
   // re-fetch title + cover + total from the series/chapter page (fix stale items)
@@ -386,7 +394,7 @@ export default function DetailModal({
               {item.source_url && (
                 <button
                   className="btn ghost"
-                  onClick={() => window.api.openExternal(item.source_url!)}
+                  onClick={() => openLink(item.source_url)}
                 >
                   Series page ↗
                 </button>

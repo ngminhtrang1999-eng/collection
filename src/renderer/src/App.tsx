@@ -153,10 +153,14 @@ export default function App(): JSX.Element {
 
   const doImport = async (): Promise<void> => {
     const r = await window.api.importData()
-    if (r.ok) {
-      await reload()
-      toast(`Imported ${r.added} new (skipped ${r.skipped} duplicates)`, 'success')
+    if (r.error) {
+      toast(r.error, 'error')
+      return
     }
+    if (!r.ok) return // cancelled
+    await reload()
+    const broken = r.invalid > 0 ? `, bỏ qua ${r.invalid} mục lỗi` : ''
+    toast(`Đã nhập ${r.added} mục (bỏ qua ${r.skipped} trùng${broken})`, 'success')
   }
 
   return (

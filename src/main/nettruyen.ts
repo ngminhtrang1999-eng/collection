@@ -1,4 +1,4 @@
-import { BrowserWindow, session } from 'electron'
+import { BrowserWindow, safeStorage, session } from 'electron'
 import type { Session } from 'electron'
 import * as cheerio from 'cheerio'
 import * as db from './db'
@@ -10,6 +10,7 @@ import type { Item, NetTruyenSyncResult } from '../shared/types'
 export const HOST = 'https://nettruyen.gg'
 const PARTITION = 'persist:nettruyen'
 const COOKIE_KEY = 'nt_cookie'
+const ENC_PREFIX = 'enc:'
 const FOLLOWED_PATH = '/Secure/ComicFollowed.aspx'
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0'
@@ -58,13 +59,56 @@ export async function saveCookieRaw(raw: string): Promise<number> {
       .cookies.set({ url: `${HOST}/`, name, value, path: '/', secure: true })
       .catch(() => undefined)
   }
-  db.setSetting(COOKIE_KEY, pairs.map(([n, v]) => `${n}=${v}`).join('; '))
+  saveCookie(pairs.map(([n, v]) => `${n}=${v}`).join('; '))
   return pairs.length
 }
 
+// ---------------------------------------------------------------------------
+// cookie at rest — the session is a login credential, so it is never kept in the
+// database as plain text. Without encryption available the cookie simply is not
+// stored: the persistent login partition keeps the session on its own.
+// ---------------------------------------------------------------------------
+
+function encryptCookie(value: string): string | null {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null
+    return ENC_PREFIX + safeStorage.encryptString(value).toString('base64')
+  } catch {
+    return null
+  }
+}
+
+function decryptCookie(blob: string): string | null {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null
+    return safeStorage.decryptString(Buffer.from(blob, 'base64')) || null
+  } catch {
+    return null // unreadable vault / value written on another machine → treated as logged out
+  }
+}
+
+function saveCookie(header: string): void {
+  const enc = encryptCookie(header)
+  if (enc) {
+    db.setSetting(COOKIE_KEY, enc)
+    return
+  }
+  // no encryption available: store nothing at all, and drop any old value — a stale cookie
+  // would win over the live session in activeCookie() and a new login would be ignored
+  db.setSetting(COOKIE_KEY, '')
+  console.warn('nettruyen cookie not stored: encryption unavailable')
+}
+
+/** The stored cookie, or null. The value itself is never logged or returned to callers. */
 export function storedCookie(): string | null {
-  const v = db.getSetting(COOKIE_KEY)
-  return v && v.trim() ? v : null
+  const raw = db.getSetting(COOKIE_KEY)
+  if (!raw || !raw.trim()) return null
+  if (raw.startsWith(ENC_PREFIX)) return decryptCookie(raw.slice(ENC_PREFIX.length))
+  // legacy plain-text value: usable once, then re-saved encrypted so the user stays logged in
+  const plain = raw.trim()
+  const enc = encryptCookie(plain)
+  if (enc) db.setSetting(COOKIE_KEY, enc)
+  return plain || null
 }
 
 export async function clearCookies(): Promise<void> {
@@ -253,10 +297,17 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
     autoHideMenuBar: true,
     backgroundColor: '#141414',
     ...(parent && !parent.isDestroyed() ? { parent } : {}),
-    webPreferences: { session: ntSession(), sandbox: false, contextIsolation: true }
+    webPreferences: {
+      // no preload script here: the window only needs the site's own JS on the nettruyen session
+      session: ntSession(),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
   })
   loginWin = win
   win.webContents.setUserAgent(UA)
+  // log in inside this window — no popups, nothing else may open a webContents
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   await win.loadURL(`${HOST}/Secure/Login.aspx`).catch(() => undefined)
 
@@ -266,7 +317,7 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
       if (win.isDestroyed()) return { ok: false, error: 'Login cancelled' }
       const header = await jarCookieHeader()
       if (header && (await verifyLogin(header))) {
-        db.setSetting(COOKIE_KEY, header)
+        saveCookie(header)
         return { ok: true }
       }
       await sleep(1500)

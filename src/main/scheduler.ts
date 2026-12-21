@@ -1,6 +1,7 @@
 import { Notification, BrowserWindow } from 'electron'
 import { refreshAllCore, type FreshHit, type RefreshOutcome } from './refresh'
 import { getSettings } from './settings'
+import { appQuitting } from './app-state'
 
 let timer: ReturnType<typeof setInterval> | null = null
 let running: Promise<RefreshOutcome> | null = null
@@ -58,6 +59,8 @@ export function runRefresh(opts: { respectMute?: boolean } = {}): Promise<Refres
   running = (async (): Promise<RefreshOutcome> => {
     try {
       const outcome = await refreshAllCore({ respectMute: opts.respectMute })
+      // quitting: no dialogs, no reload ping to a window that is on its way out
+      if (appQuitting()) return outcome
       if (
         outcome.fresh.length > 0 &&
         getSettings().notifications &&

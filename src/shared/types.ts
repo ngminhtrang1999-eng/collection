@@ -45,7 +45,19 @@ export type NewItem = Pick<
   'type' | 'title' | 'cover_url' | 'source_url' | 'anilist_id' | 'adapter'
 > &
   Partial<
-    Pick<Item, 'current' | 'latest' | 'total' | 'status' | 'note' | 'current_label' | 'read_url'>
+    Pick<
+      Item,
+      | 'current'
+      | 'latest'
+      | 'total'
+      | 'status'
+      | 'note'
+      | 'current_label'
+      | 'read_url'
+      | 'muted'
+      | 'created_at'
+      | 'updated_at'
+    >
   >
 
 export interface AniListResult {
@@ -65,6 +77,15 @@ export interface ImportResult {
   current: number
   latest: number
   total: number | null
+}
+
+/** Result of importing a backup file. Broken rows are counted, never fatal. */
+export interface ImportSummary {
+  ok: boolean
+  added: number
+  skipped: number
+  invalid: number
+  error?: string
 }
 
 /** Result of importing every comic an account follows on nettruyen.gg. */
@@ -108,7 +129,7 @@ export interface CollectionAPI {
   refreshAll: () => Promise<RefreshResult[]>
   onTrayRefresh: (cb: () => void) => () => void
   exportData: () => Promise<{ ok: boolean; count: number; file?: string }>
-  importData: () => Promise<{ ok: boolean; added: number; skipped: number }>
+  importData: () => Promise<ImportSummary>
   getSettings: () => Promise<Settings>
   setSettings: (patch: Partial<Settings>) => Promise<Settings>
   // nettruyen.gg account sync (followed comics)

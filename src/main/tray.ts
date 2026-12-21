@@ -1,4 +1,5 @@
 import { app, Tray, Menu, nativeImage, BrowserWindow } from 'electron'
+import { markQuitting } from './app-state'
 
 // 64×64 red rounded square with white "C" (see build/icon.png)
 const ICON_B64 =
@@ -25,7 +26,7 @@ export function createTray(getWindow: () => BrowserWindow | null, onRefresh: () 
     {
       label: 'Quit',
       click: () => {
-        ;(app as unknown as { isQuitting: boolean }).isQuitting = true
+        markQuitting()
         app.quit()
       }
     }

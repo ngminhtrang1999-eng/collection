@@ -4,6 +4,8 @@ import { initDb, closeDb, listItems } from './db'
 import { registerIpc } from './ipc'
 import { createTray, trayIcon, setTrayBadge } from './tray'
 import { getSettings } from './settings'
+import { safeHttpUrl } from './safe-url'
+import { appQuitting, markQuitting } from './app-state'
 import {
   startScheduler,
   stopScheduler,
@@ -16,7 +18,8 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 
 // single instance: focus existing window instead of launching a second app
-if (!app.requestSingleInstanceLock()) {
+const gotTheLock = app.requestSingleInstanceLock()
+if (!gotTheLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
@@ -69,7 +72,7 @@ function createWindow(): void {
 
   // Closing the window hides it to the tray instead of quitting.
   win.on('close', (e) => {
-    if (!(app as unknown as { isQuitting?: boolean }).isQuitting) {
+    if (!appQuitting()) {
       e.preventDefault()
       win.hide()
     }
@@ -81,7 +84,8 @@ function createWindow(): void {
 
   // open external links in the OS browser, not inside the app
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    const safe = safeHttpUrl(url)
+    if (safe) shell.openExternal(safe)
     return { action: 'deny' }
   })
 
@@ -93,6 +97,8 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  // without the single-instance lock this process is only quitting — never touch the db
+  if (!gotTheLock) return
   app.setAppUserModelId('com.collection.tracker') // required for Windows notifications
   initDb()
   registerIpc(applyAutostart)
@@ -108,7 +114,8 @@ app.whenReady().then(() => {
   // background refresh → reload renderer + update tray badge
   onItemsChanged((n) => {
     updateBadge()
-    mainWindow?.webContents.send('items-changed', n)
+    const win = mainWindow
+    if (win && !win.isDestroyed()) win.webContents.send('items-changed', n)
   })
   onBadgeChanged(updateBadge)
   startScheduler()
@@ -128,9 +135,15 @@ app.on('window-all-closed', () => {
   /* stay alive in tray; quit only from tray menu */
 })
 
+// Quit order: flag + timers first (before-quit) while the window can still save the last
+// change, and only afterwards (will-quit) tear down the tray and the database.
 app.on('before-quit', () => {
-  ;(app as unknown as { isQuitting: boolean }).isQuitting = true
+  markQuitting()
   stopScheduler()
+})
+
+app.on('will-quit', () => {
   closeDb()
   tray?.destroy()
+  tray = null // a late badge update must not talk to a destroyed tray
 })
