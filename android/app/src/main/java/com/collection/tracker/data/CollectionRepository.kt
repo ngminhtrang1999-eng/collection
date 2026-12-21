@@ -45,6 +45,10 @@ class CollectionRepository(
         dao.live().map { it.toModel() }
     }
 
+    suspend fun liveItem(id: Long): CollectionItem? = withContext(Dispatchers.IO) {
+        dao.liveById(id)?.toModel()
+    }
+
     suspend fun importFromUri(resolver: ContentResolver, uri: Uri): ImportSummary {
         val raw = try {
             withContext(Dispatchers.IO) {
@@ -115,5 +119,104 @@ class CollectionRepository(
         } catch (e: Exception) {
             ExportSummary(false, 0, e.message ?: "Không xuất được bộ sưu tập")
         }
+    }
+
+    /** Người dùng tự sửa số chương: luôn tăng progress_rev để thay đổi thắng khi gộp. */
+    suspend fun setProgress(id: Long, value: Double): CollectionItem? = withContext(Dispatchers.IO) {
+        if (!value.isFinite() || value < 0.0) return@withContext null
+        val entity = dao.liveById(id) ?: return@withContext null
+        if (entity.current == value) return@withContext entity.toModel()
+        val now = System.currentTimeMillis()
+        val next = entity.copy(
+            current = value,
+            progressRev = entity.progressRev + 1,
+            updatedAt = now
+        )
+        dao.replace(next)
+        next.toModel()
+    }
+
+    /**
+     * Cập nhật tiến độ do đọc trong app. Chỉ tiến, không lùi; `meta_at` không đổi.
+     * Việc kiểm tra URL thuộc đúng truyện được làm trước ở lớp đọc.
+     */
+    suspend fun advanceReading(id: Long, chapter: Double, readUrl: String): CollectionItem? =
+        withContext(Dispatchers.IO) {
+            val entity = dao.liveById(id) ?: return@withContext null
+            if (!chapter.isFinite() || chapter <= 0.0) return@withContext entity.toModel()
+            val nextChapter = if (chapter >= entity.current) chapter else entity.current
+            val nextUrl = if (chapter >= entity.current) readUrl else entity.readUrl
+            if (nextChapter == entity.current && nextUrl == entity.readUrl) return@withContext entity.toModel()
+            val next = entity.copy(
+                current = nextChapter,
+                readUrl = nextUrl,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.replace(next)
+            next.toModel()
+        }
+
+    suspend fun setStatus(id: Long, status: String): CollectionItem? =
+        mutateMetadata(id) { if (it.status == status) it else it.copy(status = status) }
+
+    suspend fun setNote(id: Long, note: String?): CollectionItem? =
+        mutateMetadata(id) { if (it.note == note) it else it.copy(note = note) }
+
+    suspend fun setMuted(id: Long, muted: Boolean): CollectionItem? =
+        mutateMetadata(id) { if (it.muted == (if (muted) 1 else 0)) it else it.copy(muted = if (muted) 1 else 0) }
+
+    suspend fun setTitle(id: Long, title: String): CollectionItem? {
+        val clean = title.trim()
+        if (clean.isEmpty()) return null
+        return mutateMetadata(id) { if (it.title == clean) it else it.copy(title = clean) }
+    }
+
+    suspend fun setTotal(id: Long, total: Double?): CollectionItem? {
+        val clean = total?.takeIf { it.isFinite() && it >= 0.0 }
+        return mutateMetadata(id) { if (it.total == clean) it else it.copy(total = clean) }
+    }
+
+    suspend fun setSourceUrl(id: Long, url: String?): CollectionItem? {
+        val clean = url?.trim()?.takeIf { it.isNotEmpty() }
+        return mutateMetadata(id) { if (it.sourceUrl == clean) it else it.copy(sourceUrl = clean) }
+    }
+
+    /** Xoá mềm: giữ dấu vết 180 ngày để đồng bộ, giao diện không còn thấy. */
+    suspend fun deleteItem(id: Long): Boolean = withContext(Dispatchers.IO) {
+        val entity = dao.liveById(id) ?: return@withContext false
+        val now = System.currentTimeMillis()
+        dao.replace(entity.copy(deletedAt = now, updatedAt = now))
+        true
+    }
+
+    suspend fun markNotifiedLatest(id: Long, latest: Double): CollectionItem? = withContext(Dispatchers.IO) {
+        val entity = dao.liveById(id) ?: return@withContext null
+        val previous = entity.notifiedLatest
+        if (previous != null && previous >= latest) return@withContext entity.toModel()
+        val next = entity.copy(notifiedLatest = latest)
+        dao.replace(next)
+        next.toModel()
+    }
+
+    suspend fun updateCoverFromSource(id: Long, cover: String?): CollectionItem? = withContext(Dispatchers.IO) {
+        val entity = dao.liveById(id) ?: return@withContext null
+        val stored = covers.storeCover(cover) ?: return@withContext entity.toModel()
+        if (entity.coverUrl == stored) return@withContext entity.toModel()
+        val next = entity.copy(coverUrl = stored, updatedAt = System.currentTimeMillis())
+        dao.replace(next)
+        next.toModel()
+    }
+
+    private suspend fun mutateMetadata(
+        id: Long,
+        transform: (com.collection.tracker.data.db.ItemEntity) -> com.collection.tracker.data.db.ItemEntity
+    ): CollectionItem? = withContext(Dispatchers.IO) {
+        val entity = dao.liveById(id) ?: return@withContext null
+        val transformed = transform(entity)
+        if (transformed == entity) return@withContext entity.toModel()
+        val now = System.currentTimeMillis()
+        val next = transformed.copy(metaAt = now, updatedAt = now)
+        dao.replace(next)
+        next.toModel()
     }
 }

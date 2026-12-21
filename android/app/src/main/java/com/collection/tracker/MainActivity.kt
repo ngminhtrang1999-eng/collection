@@ -2,60 +2,90 @@ package com.collection.tracker
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import com.collection.tracker.data.CollectionRepository
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.collection.tracker.core.model.CollectionItem
+import com.collection.tracker.ui.DetailSheet
+import com.collection.tracker.ui.MainScreen
+import com.collection.tracker.ui.SettingsScreen
+import com.collection.tracker.ui.XiaomiGuideScreen
+import com.collection.tracker.ui.openExternalUrl
 import com.collection.tracker.ui.theme.CollectionTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class Destination { MAIN, SETTINGS, XIAOMI }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val repository = (application as CollectionApp).repository
+        val app = application as CollectionApp
         setContent {
-            CollectionTheme { CollectionRoot(repository) }
+            CollectionTheme { CollectionRoot(app) }
         }
     }
 }
 
 @Composable
-private fun CollectionRoot(repository: CollectionRepository) {
-    val items by repository.observeItems().collectAsState(initial = emptyList())
+private fun CollectionRoot(app: CollectionApp) {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
-    val resolver = LocalContext.current.contentResolver
-    var message by remember { mutableStateOf("") }
+    val hostState = remember { SnackbarHostState() }
+    var message by remember { mutableStateOf<String?>(null) }
+    var destinationName by rememberSaveable { mutableStateOf(Destination.MAIN.name) }
+    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var cacheRefresh by remember { mutableLongStateOf(0L) }
+    val destination = runCatching { Destination.valueOf(destinationName) }.getOrDefault(Destination.MAIN)
+    val items by app.repository.observeItems().collectAsStateWithLifecycle(initialValue = null)
+    val settings by app.settings.settings.collectAsStateWithLifecycle()
+    val selectedItem = items?.firstOrNull { it.id == selectedId }
+    val recentMessage = "Tính năng kiểm tra chương mới sẽ hoạt động khi nguồn truyện được thêm ở mốc M3."
+
+    LaunchedEffect(message) {
+        val current = message ?: return@LaunchedEffect
+        hostState.showSnackbar(current)
+        message = null
+    }
+    LaunchedEffect(destination, cacheRefresh) {
+        if (destination == Destination.SETTINGS) {
+            cacheBytes = withContext(Dispatchers.IO) { app.cacheManager.sizeBytes() }
+        }
+    }
+    BackHandler(enabled = destination != Destination.MAIN || selectedId != null) {
+        when {
+            selectedId != null -> selectedId = null
+            destination == Destination.XIAOMI -> destinationName = Destination.SETTINGS.name
+            destination == Destination.SETTINGS -> destinationName = Destination.MAIN.name
+        }
+    }
+
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val result = repository.importFromUri(resolver, uri)
+                val result = app.repository.importFromUri(resolver, uri)
                 message = if (result.ok) {
                     "Đã nhập ${result.added} mục, bỏ qua ${result.skipped} mục trùng và ${result.invalid} mục lỗi"
                 } else {
@@ -69,56 +99,75 @@ private fun CollectionRoot(repository: CollectionRepository) {
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val result = repository.exportToUri(resolver, uri)
-                message = if (result.ok) "Đã xuất ${result.count} mục" else result.error ?: "Không xuất được"
+                val result = app.repository.exportToUri(resolver, uri)
+                message = if (result.ok) "Đã xuất ${result.count} mục" else result.error ?: "Không xuất được bộ sưu tập"
             }
         }
     }
 
-    Scaffold { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Text("Collection", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text("Bộ sưu tập trên điện thoại", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { openLauncher.launch(arrayOf("application/json", "text/plain")) }) {
-                        Text("Nhập JSON")
-                    }
-                    OutlinedButton(onClick = { exportLauncher.launch("collection-backup.json") }) {
-                        Text("Xuất JSON")
-                    }
-                }
-                if (message.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(message, color = MaterialTheme.colorScheme.secondary)
-                }
-                Spacer(Modifier.height(18.dp))
-                Text("Có ${items.size} mục", style = MaterialTheme.typography.titleMedium)
-            }
-            if (items.isEmpty()) {
-                item { Text("Bộ sưu tập đang trống. Hãy nhập tệp JSON xuất từ máy tính.") }
-            }
-            items(items, key = { it.id }) { item ->
-                Column(Modifier.fillMaxWidth()) {
-                    Text(item.title, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Chương ${item.current} / ${item.latest}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            item { Spacer(Modifier.height(24.dp)) }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) { Text("Giao diện đầy đủ sẽ có ở mốc tiếp theo.", color = MaterialTheme.colorScheme.outline) }
-            }
+    fun openReader(item: CollectionItem) {
+        val link = item.readUrl ?: item.sourceUrl
+        if (link == null) {
+            message = "Truyện chưa có liên kết để đọc"
+        } else if (!openExternalUrl(context, link) { message = it }) {
+            message = "Truyện chưa có liên kết để đọc"
         }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        when (destination) {
+            Destination.MAIN -> MainScreen(
+                items = items,
+                isRefreshing = false,
+                scanStatus = null,
+                onRefresh = { message = recentMessage },
+                onCheckNow = { message = recentMessage },
+                onOpenSettings = { destinationName = Destination.SETTINGS.name },
+                onRead = ::openReader,
+                onDetail = { selectedId = it.id }
+            )
+
+            Destination.SETTINGS -> SettingsScreen(
+                settings = settings,
+                cacheBytes = cacheBytes,
+                loggedInNetTruyen = false,
+                onBack = { destinationName = Destination.MAIN.name },
+                onNotifications = { app.settings.setNotifications(it) },
+                onSetTime = { hour, minute ->
+                    app.settings.setCheckTime(hour, minute)
+                    message = "Đã đặt giờ kiểm tra lúc %02d:%02d".format(hour, minute)
+                },
+                onImport = { openLauncher.launch(arrayOf("application/json", "text/plain")) },
+                onExport = { exportLauncher.launch("collection-backup.json") },
+                onClearCache = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.cacheManager.clear() }
+                        cacheRefresh = System.nanoTime()
+                        message = "Đã xoá cache ảnh bìa"
+                    }
+                },
+                onNetTruyenLogin = { message = "Đăng nhập NetTruyen sẽ có ở mốc M3." },
+                onNetTruyenLogout = { message = "Đăng xuất NetTruyen sẽ có ở mốc M3." },
+                onXiaomiGuide = { destinationName = Destination.XIAOMI.name },
+                onSync = { message = "Đồng bộ trực tiếp sẽ có ở mốc M5." }
+            )
+
+            Destination.XIAOMI -> XiaomiGuideScreen(onBack = { destinationName = Destination.SETTINGS.name })
+        }
+        SnackbarHost(
+            hostState = hostState,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+        )
+    }
+
+    if (selectedItem != null) {
+        DetailSheet(
+            item = selectedItem,
+            repository = app.repository,
+            onDismiss = { selectedId = null },
+            onMessage = { message = it }
+        )
+    } else if (selectedId != null && items != null) {
+        LaunchedEffect(selectedId, items) { selectedId = null }
     }
 }
