@@ -1,0 +1,15 @@
+package com.collection.tracker.ui
+
+import android.content.Context
+
+/** Lưu vị trí cuộn theo URL chương trong SharedPreferences nội bộ, không đồng bộ. */
+class ReadingPositionStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("reader_positions", Context.MODE_PRIVATE)
+
+    fun get(url: String): Int = prefs.getInt(url, 0).coerceAtLeast(0)
+
+    fun save(url: String, y: Int) {
+        if (url.isBlank()) return
+        prefs.edit().putInt(url, y.coerceAtLeast(0)).apply()
+    }
+}

@@ -22,9 +22,17 @@ class CoverFiles(filesDir: File) {
         if (!value.lowercase(Locale.ROOT).startsWith("data:image/")) return value
         val parsed = parseDataImage(value) ?: return null
         val (mime, bytes) = parsed
+        return storeBytes(bytes, mime)
+    }
+
+    /** Ghi bytes ảnh bìa đã tải về thành tệp nội bộ; trả URI tệp hoặc null. */
+    fun storeBytes(bytes: ByteArray, mime: String): String? {
+        val cleanMime = mime.lowercase(Locale.ROOT).substringBefore(';').trim()
+        if (cleanMime !in extByMime || bytes.isEmpty() || bytes.size > MAX_BYTES) return null
+        val selectedMime = cleanMime
         return try {
             if (!dir.exists() && !dir.mkdirs()) return null
-            val name = coverFileName(mime, bytes)
+            val name = coverFileName(selectedMime, bytes)
             val file = File(dir, name)
             if (!file.exists()) {
                 val tmp = File(dir, "$name.tmp")

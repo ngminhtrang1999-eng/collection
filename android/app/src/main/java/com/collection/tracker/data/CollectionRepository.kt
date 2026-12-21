@@ -8,10 +8,29 @@ import com.collection.tracker.core.data.BackupFormatException
 import com.collection.tracker.core.data.BackupParser
 import com.collection.tracker.core.data.ImportPlanner
 import com.collection.tracker.core.model.CollectionItem
+import com.collection.tracker.core.model.ItemStatus
+import com.collection.tracker.core.source.FailReasons
+import com.collection.tracker.core.source.FollowedComic
+import com.collection.tracker.core.source.HostBreaker
+import com.collection.tracker.core.source.SourceError
+import com.collection.tracker.core.source.SourceGateway
+import com.collection.tracker.core.source.applyingSyncPatch
+import com.collection.tracker.core.source.asHostFailure
+import com.collection.tracker.core.source.chapterOfSameStory
+import com.collection.tracker.core.source.hostOf
+import com.collection.tracker.core.source.normalizeTitleKey
+import com.collection.tracker.core.source.normalizeUrlKey
+import com.collection.tracker.core.source.readingUpdate
+import com.collection.tracker.core.source.syncPatch
+import com.collection.tracker.core.source.toSourceError
+import com.collection.tracker.core.source.withScanFailure
+import com.collection.tracker.core.source.withScanSuccess
+import com.collection.tracker.security.SecretStore
 import com.collection.tracker.data.db.CollectionDatabase
 import com.collection.tracker.data.db.toEntity
 import com.collection.tracker.data.db.toModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -31,10 +50,28 @@ data class ExportSummary(
     val error: String? = null
 )
 
+data class RefreshResult(
+    val id: Long,
+    val latest: Double,
+    val changed: Boolean,
+    val error: String? = null,
+    val reason: String? = null,
+    val movedTo: String? = null
+)
+
+data class ScanOutcome(
+    val results: List<RefreshResult>,
+    val added: Int,
+    val freshCount: Int,
+    val completed: Boolean = true
+)
+
 /** Cầu nối giữa logic thuần trong `core` và Room/tệp của Android. */
 class CollectionRepository(
     private val db: CollectionDatabase,
-    private val covers: CoverFiles
+    private val covers: CoverFiles,
+    private val gateway: SourceGateway = SourceGateway.default(),
+    private val secrets: SecretStore? = null
 ) {
     private val dao = db.itemDao()
 
@@ -119,6 +156,199 @@ class CollectionRepository(
         } catch (e: Exception) {
             ExportSummary(false, 0, e.message ?: "Không xuất được bộ sưu tập")
         }
+    }
+
+    /** URL mở khi chạm thẻ: tìm chương sau nếu còn chương mới, không được thì về link đã lưu. */
+    suspend fun openUrlFor(item: CollectionItem): String? = withContext(Dispatchers.IO) {
+        val read = item.readUrl?.takeIf { com.collection.tracker.core.progress.siteKey(it) != null }
+        if (item.latest > item.current && read != null) {
+            try {
+                val next = gateway.series.adjacentChapterUrl(read, "next")
+                if (next != null) return@withContext next
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Không tìm được link chương sau thì vẫn mở đúng read_url, không chặn người đọc.
+            }
+        }
+        read ?: item.sourceUrl?.takeIf { com.collection.tracker.core.progress.siteKey(it) != null }
+    }
+
+    suspend fun adjacentChapterUrl(chapterUrl: String, direction: String): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                gateway.series.adjacentChapterUrl(chapterUrl, direction)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /** URL đổi trong trình đọc: chỉ cập nhật nếu cùng host, cùng slug và không lùi chương. */
+    suspend fun onReaderUrlChanged(id: Long, pageUrl: String): CollectionItem? = withContext(Dispatchers.IO) {
+        val entity = dao.liveById(id) ?: return@withContext null
+        val fresh = entity.toModel()
+        val update = readingUpdate(fresh, pageUrl) ?: return@withContext fresh
+        val next = fresh.copy(
+            current = update.current,
+            readUrl = update.readUrl,
+            updatedAt = System.currentTimeMillis()
+        )
+        if (next != fresh) dao.replace(next.toEntity())
+        dao.liveById(id)?.toModel()
+    }
+
+    /**
+     * Một lượt kiểm tra tất cả mục đang xem/dự định. NetTruyen đọc danh sách theo dõi một lần;
+     * lỗi tầng host mở cầu dao để bỏ qua các mục còn lại của nguồn đó, không sửa `latest` khi lỗi.
+     */
+    suspend fun scanAll(onProgress: (Int, Int) -> Unit = { _, _ -> }): ScanOutcome =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val candidates = dao.live().map { it.toModel() }.filter {
+                (it.status == ItemStatus.WATCHING || it.status == ItemStatus.PLAN) && !it.sourceUrl.isNullOrBlank()
+            }
+            val total = candidates.size
+            onProgress(0, total)
+            val results = ArrayList<RefreshResult>()
+            var done = 0
+            var added = 0
+            fun step() {
+                done++
+                onProgress(done, total)
+            }
+
+            val netItems = candidates.filter { isNetTruyenItem(it) }
+            val otherItems = candidates.filter { !isNetTruyenItem(it) }
+
+            if (netItems.isNotEmpty()) {
+                val fetched = try {
+                    val cookie = secrets?.loadNettruyenCookie()
+                    gateway.nettruyen.fetchFollowed(cookie)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val err = e.toSourceError()
+                    for (item in netItems) {
+                        val next = item.withScanFailure(err.asHostFailure(), now)
+                        dao.replace(next.toEntity())
+                        results += RefreshResult(item.id, item.latest, false, err.message, err.reason, err.movedTo)
+                        step()
+                    }
+                    null
+                }
+
+                if (fetched != null) {
+                    val comicsByUrl = fetched.associateBy { normalizeUrlKey(it.url) }
+                    for (item in netItems) {
+                        val comic = comicsByUrl[normalizeUrlKey(item.sourceUrl)]
+                        if (comic == null) {
+                            val err = SourceError(FailReasons.NO_DATA, "Không tìm thấy chương nào")
+                            val next = item.withScanFailure(err.asHostFailure(), now)
+                            dao.replace(next.toEntity())
+                            results += RefreshResult(item.id, item.latest, false, err.message, err.reason)
+                            step()
+                            continue
+                        }
+                        val patch = syncPatch(item, comic, null)
+                        val next = if (patch.isEmpty()) {
+                            item.copy(
+                                lastChecked = now, lastOk = now, checkError = null,
+                                checkReason = null, movedTo = null, failCount = 0
+                            )
+                        } else {
+                            item.applyingSyncPatch(patch, now)
+                        }
+                        if (next != item) dao.replace(next.toEntity())
+                        val changed = next.latest > item.latest
+                        results += RefreshResult(item.id, next.latest, changed)
+                        step()
+                    }
+
+                    val liveNow = dao.live().map { it.toModel() }
+                    val urls = liveNow.mapNotNull { normalizeUrlKey(it.sourceUrl).takeIf { v -> v.isNotBlank() } }.toMutableSet()
+                    val titles = liveNow.filter { it.type == "comic" }.map { normalizeTitleKey(it.title) }.toMutableSet()
+                    for (comic in fetched) {
+                        val urlKey = normalizeUrlKey(comic.url)
+                        val titleKey = normalizeTitleKey(comic.title)
+                        if (urlKey in urls || titleKey in titles) continue
+                        val cover = comic.cover?.let { coverUrl ->
+                            val remote = gateway.http.downloadImage(coverUrl, referer = "${comic.url}/")
+                            remote?.let { (bytes, mime) -> covers.storeBytes(bytes, mime) } ?: coverUrl
+                        }
+                        val item = CollectionItem(
+                            type = "comic",
+                            title = comic.title,
+                            coverUrl = cover,
+                            sourceUrl = comic.url,
+                            readUrl = comic.currentUrl ?: comic.latestUrl,
+                            adapter = "nettruyen",
+                            status = ItemStatus.WATCHING,
+                            current = comic.current,
+                            latest = comic.latest,
+                            createdAt = now,
+                            updatedAt = now,
+                            notifiedLatest = comic.latest,
+                            syncId = UUID.randomUUID().toString(),
+                            progressRev = 0,
+                            metaAt = now
+                        )
+                        try {
+                            dao.insertAll(listOf(item.toEntity()))
+                            urls += urlKey
+                            titles += titleKey
+                            added++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Một truyện mới lỗi không làm hỏng cả lượt kiểm tra.
+                        }
+                    }
+                }
+            }
+
+            val breaker = HostBreaker()
+            for (item in otherItems) {
+                val source = item.sourceUrl ?: continue
+                val host = hostOf(source).orEmpty()
+                val open = breaker.failureFor(host)
+                if (open != null) {
+                    val next = item.withScanFailure(open, now)
+                    dao.replace(next.toEntity())
+                    results += RefreshResult(item.id, item.latest, false, open.message, open.reason, open.movedTo)
+                    step()
+                    continue
+                }
+                try {
+                    val latest = gateway.series.scanSeriesLatest(source)
+                    val safeLatest = maxOf(item.latest, latest)
+                    val next = item.withScanSuccess(safeLatest, now)
+                    if (next != item) dao.replace(next.toEntity())
+                    breaker.recordSuccess(host)
+                    results += RefreshResult(item.id, safeLatest, safeLatest > item.latest)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val err = e.toSourceError()
+                    val next = item.withScanFailure(err.asHostFailure(), now)
+                    dao.replace(next.toEntity())
+                    breaker.recordFailure(host, err)
+                    results += RefreshResult(item.id, item.latest, false, err.message, err.reason, err.movedTo)
+                }
+                step()
+            }
+
+            ScanOutcome(
+                results = results,
+                added = added,
+                freshCount = results.count { it.changed }
+            )
+        }
+
+    private fun isNetTruyenItem(item: CollectionItem): Boolean {
+        val host = hostOf(item.sourceUrl.orEmpty()).orEmpty()
+        return item.adapter == "nettruyen" || host.endsWith("nettruyen.gg")
     }
 
     /** Người dùng tự sửa số chương: luôn tăng progress_rev để thay đổi thắng khi gộp. */

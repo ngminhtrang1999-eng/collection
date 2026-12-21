@@ -7,8 +7,8 @@
 | Mốc | Trạng thái | Commit | Cổng đã chạy |
 | --- | --- | --- | --- |
 | M1 | Đạt | `6ca85e1ec567f52b42c1b8e43a7a6d62e0b1164c` | `testDebugUnitTest lintDebug assembleDebug` đạt |
-| M2 | Đạt | điền khi chốt tổng hợp cuối | `testDebugUnitTest lintDebug assembleDebug` đạt |
-| M3 | Chưa bắt đầu | — | — |
+| M2 | Đạt | `486693b812109098b31c70f6a2ed1c9df237e909` | `testDebugUnitTest lintDebug assembleDebug` đạt |
+| M3 | Đạt | điền khi chốt tổng hợp cuối | `testDebugUnitTest lintDebug assembleDebug` đạt |
 | M4 | Chưa bắt đầu | — | — |
 | M5 | Chưa bắt đầu | — | — |
 
@@ -84,3 +84,42 @@ BUILD SUCCESSFUL
 
 - Vì làm đúng thứ tự M1 → M2 → M3 → M4 → M5, tại riêng commit M2 chưa có mạng nguồn truyện và trình đọc: chạm thẻ mở `read_url` (hoặc `source_url`) bằng trình duyệt, nút kiểm tra/kéo làm mới báo rõ tính năng kiểm tra sẽ hoạt động ở M3; đăng nhập NetTruyen báo có ở M3; nút mở trang cài đặt Xiaomi/thông báo thử/lần kiểm tra nền có ở M4. Các mục này được nối thật ở các mốc tương ứng, không giả lập kết quả kiểm tra.
 - Khi lọc/sắp xếp thêm bốn lựa chọn sắp xếp ngoài yêu cầu bộ lọc để đáp ứng cổng “test cho bộ lọc, sắp xếp”; không thêm thư viện runtime.
+
+## M3 — Nguồn truyện và màn hình đọc
+
+### Đã làm
+
+- Cổng mạng OkHttp + Jsoup thuần Kotlin/JVM trong `core.source`:
+  - `parseFollowedPage` chuyển selector PC (`.comics-followed tbody tr`, `a.comic-name`, `a.image img`, hai ô `td.nowrap.chapter`), đọc số chương lẻ, bỏ ảnh mặc định, đọc tổng trang từ link phân trang; `NettruyenSource.fetchFollowed` lấy tối đa 50 trang và gửi cookie đã lưu trong header Cookie (không ghi giá trị cookie ra log/báo cáo/test; test dùng cookie giả `session=test-only`).
+  - `syncPatch` chuyển luật PC: `latest` chỉ tăng, `current`/`read_url` chỉ tiến, truyện Hoàn thành không bị sửa, bìa chỉ điền khi trống. Lượt quét NetTruyen đọc một danh sách theo dõi dùng chung, không tải từng trang truyện của các mục đã theo dõi; mục mới trong danh sách được thêm với `notified_latest = latest`, bìa cố gắng tải về tệp nội bộ.
+  - Chuyển `latestFromAnchors`, `lastPageUrl`, nhận số chương theo URL/chữ, bỏ qua anchor khác host/slug có tiền tố giống, quét trang đầu và trang phân trang cuối cho TruyenQQ/NovelFull/trang generic.
+  - Có `SourceError` với các lý do `offline/unreachable/timeout/http/blocked/moved/gone/no_data/login/no_count/unknown`; Cloudflare chỉ báo `blocked`, không vượt thử thách. Chuyển hướng sang tên miền khác báo `moved`, chuyển tới đường dẫn đăng nhập báo `login`; HTTP 500 báo `http`; đứt kết nối/hết giờ không bao giờ thành “không có chương mới” và không sửa `latest`.
+  - `HostBreaker` chuyển từ PC: lỗi tầng host hai lần mới mở (login mở ngay lần đầu), khi mở thì bỏ qua các mục còn lại của nguồn và ghi lỗi; NetTruyen lỗi danh sách thì xử lý các mục NetTruyen bằng lỗi đó, không thử từng trang. Lỗi không phải tầng host như HTTP 500 không mở cầu dao.
+- Đăng nhập WebView: mở `https://nettruyen.gg/Secure/Login.aspx`, người dùng tự nhập, app không đọc mật khẩu/ô mật khẩu; nút **Đã đăng nhập xong** mới đọc cookie của WebView, mã hoá AES-256-GCM bằng khoá Android Keystore (`SecretStore`). WebView và OkHttp dùng đúng một hằng User-Agent. WebView chặn popup, chặn file/content, chỉ cho http/https, huỷ khi lỗi chứng chỉ; khi rời màn `onDispose` gọi `stopLoading`, xoá cache WebView và `destroy()`. Cookie WebView được xoá sau khi lưu bản mã hoá và nạp lại từ kho mã hoá khi mở trình đọc, không để CookieManager giữ cookie bền vững dạng rõ. Đăng xuất xoá kho mã hoá và cookie WebView.
+- Trình đọc WebView toàn màn hình: thanh trên (**Đóng**), thanh dưới (**Chương trước**, **Chương sau**, **Mở bằng Chrome**) tự ẩn khi cuộn xuống và hiện khi cuộn lên. WebView không có `addJavascriptInterface`, `allowFileAccess=false`, `allowContentAccess=false`, tắt truy cập file URL, tắt mixed content, tắt cache HTTP, hỏng chứng chỉ thì `handler.cancel()`; popup bị từ chối; chặn tên miền quảng cáo (danh sách nhỏ trong một file `AdBlockList.kt`) và tên miền khác khi yêu cầu không do cử chỉ người dùng, hiện **“Đã chặn quảng cáo”** kèm **Mở bằng Chrome**.
+- Chạm thẻ khi `latest > current` sẽ hỏi link chương sau trên trang `read_url` bằng bộ chọn của PC; không tìm thấy hoặc lỗi mạng thì mở `read_url`; không có `read_url` thì mở `source_url`. URL đổi sang chương cùng host + cùng slug với `source_url` và số chương ≥ `current` mới cập nhật `current`/`read_url`; chương cũ hơn và URL truyện khác không làm đổi tiến độ. Vị trí cuộn lưu theo URL chương trong SharedPreferences nội bộ và khôi phục ở `onPageFinished`; rời trình đọc lưu vị trí và destroy WebView.
+- Thêm quyền `android.permission.INTERNET` (M3), `usesCleartextTraffic=true` để đọc được cả liên kết http/https đã cho phép nhập; `allowBackup=false` và quy tắc loại trừ vẫn giữ nguyên.
+- Thêm 25 unit test M3 (tổng 41), tất cả dùng HTML mẫu tự viết và MockWebServer trên loopback, không gọi trang thật: 6 trang theo dõi đủ 6 request, giới hạn 50 trang, chưa đăng nhập, chuyển hướng login, HTTP 500, đứt kết nối, Cloudflare, chuyển tên miền, chương lẻ, ảnh mặc định, `syncPatch`/truyện hoàn thành/không lùi tiến độ, HostBreaker, URL truyện khác không đổi tiến độ, bộ chọn chương trước/sau, danh sách chặn quảng cáo.
+
+### Lệnh đã chạy và kết quả thật
+
+```text
+.\gradlew.bat --no-daemon testDebugUnitTest lintDebug assembleDebug
+BUILD SUCCESSFUL
+```
+
+- Các lần chạy M3 có lỗi biên dịch do smart-cast state Compose (`items` là delegated property), thiếu import `sameSite`, test mới gán nhầm thuộc tính `val` trong lambda, và một fixture test viết `chuong-12-5.html` (luật PC đọc chương 12, không phải 12.5 nên test đúng đã không cập nhật). Đã sửa mã/fixture. Sau khi siết thêm việc xoá cookie WebView khỏi CookieManager, đã chạy lại toàn bộ cổng và đạt.
+- Kết quả đạt: **41 test, 0 lỗi, 0 bỏ qua**. Lint: **12 cảnh báo, 0 lỗi** (8 gợi ý phiên bản thư viện, 4 `ApplySharedPref` có chủ ý dùng `commit()` đồng bộ khi ghi/xoá kho bí mật).
+- APK debug thật: `android/app/build/outputs/apk/debug/app-debug.apk`, **11.503.719 byte**.
+
+### Những gì chưa kiểm tra được
+
+- Chưa chạy WebView, đăng nhập NetTruyen thật, Android Keystore, WARP, Cloudflare thật hay cuộn/cử chỉ thật trên điện thoại: đây là những phần chỉ kiểm tra được trên thiết bị. Không gọi NetTruyen hay trang truyện thật trong test.
+- Chưa kiểm tra hành vi trang truyện thật thay đổi cấu trúc HTML sau này; parser chỉ được kiểm chứng với HTML mẫu theo cấu trúc PC.
+- Chưa kiểm tra trực tiếp Room/scan tổng hợp trên thiết bị (scan gọi mạng nên không chạy trong unit test JVM); đã test các luật thuần và mạng bằng MockWebServer.
+
+### Chỗ khác đề bài và lý do
+
+- Bản Android không cài AniList/nguồn phim vì đặc tả Android chỉ yêu cầu NetTruyen, TruyenQQ, NovelFull; mục không có `source_url` không được quét tự động. Các mục nhập từ PC vẫn giữ nguyên và xem chi tiết được.
+- Cookie được giữ bền vững chỉ ở dạng mã hoá Keystore; CookieManager của WebView bị xoá sau khi lưu và khi rời màn, rồi nạp lại trong bộ nhớ khi đọc. Cách này chặt hơn yêu cầu tối thiểu và không làm mất đăng nhập vì OkHttp đọc bản mã hoá.
+- WebView đặt `LOAD_NO_CACHE` và gọi `clearCache(true)` khi destroy; OkHttp không gắn cache đĩa. Không có ảnh trang truyện nào được app chủ động lưu; WebView vẫn có thể có bộ nhớ đệm tạm thời trong phiên đọc do hệ thống quyết định, nhưng bị xoá khi rời màn.

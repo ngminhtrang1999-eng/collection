@@ -10,6 +10,8 @@ import com.collection.tracker.data.CoverFiles
 import com.collection.tracker.data.ImageCacheManager
 import com.collection.tracker.data.SettingsStore
 import com.collection.tracker.data.db.CollectionDatabase
+import com.collection.tracker.core.source.SourceGateway
+import com.collection.tracker.security.SecretStore
 
 class CollectionApp : Application(), ImageLoaderFactory {
     lateinit var repository: CollectionRepository
@@ -18,14 +20,22 @@ class CollectionApp : Application(), ImageLoaderFactory {
         private set
     lateinit var cacheManager: ImageCacheManager
         private set
+    lateinit var secrets: SecretStore
+        private set
+    lateinit var sourceGateway: SourceGateway
+        private set
 
     override fun onCreate() {
         super.onCreate()
         settings = SettingsStore(this)
         cacheManager = ImageCacheManager(this)
+        secrets = SecretStore(this)
+        sourceGateway = SourceGateway.default()
         repository = CollectionRepository(
             db = CollectionDatabase.open(this),
-            covers = CoverFiles(filesDir)
+            covers = CoverFiles(filesDir),
+            gateway = sourceGateway,
+            secrets = secrets
         )
     }
 

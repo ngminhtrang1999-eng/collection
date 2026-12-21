@@ -1,6 +1,9 @@
 package com.collection.tracker
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,16 +29,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.collection.tracker.core.model.CollectionItem
 import com.collection.tracker.ui.DetailSheet
+import com.collection.tracker.ui.LoginScreen
 import com.collection.tracker.ui.MainScreen
+import com.collection.tracker.ui.ReaderScreen
 import com.collection.tracker.ui.SettingsScreen
 import com.collection.tracker.ui.XiaomiGuideScreen
-import com.collection.tracker.ui.openExternalUrl
 import com.collection.tracker.ui.theme.CollectionTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Destination { MAIN, SETTINGS, XIAOMI }
+private enum class Destination { MAIN, SETTINGS, LOGIN, READER, XIAOMI }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,17 +57,30 @@ private fun CollectionRoot(app: CollectionApp) {
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val hostState = remember { SnackbarHostState() }
     var message by remember { mutableStateOf<String?>(null) }
     var destinationName by rememberSaveable { mutableStateOf(Destination.MAIN.name) }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var readerId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var readerUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var cacheRefresh by remember { mutableLongStateOf(0L) }
+    var loggedInNetTruyen by remember { mutableStateOf(false) }
+    var scanRunning by remember { mutableStateOf(false) }
+    var scanStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var readerOpening by remember { mutableStateOf(false) }
     val destination = runCatching { Destination.valueOf(destinationName) }.getOrDefault(Destination.MAIN)
     val items by app.repository.observeItems().collectAsStateWithLifecycle(initialValue = null)
     val settings by app.settings.settings.collectAsStateWithLifecycle()
     val selectedItem = items?.firstOrNull { it.id == selectedId }
-    val recentMessage = "Tính năng kiểm tra chương mới sẽ hoạt động khi nguồn truyện được thêm ở mốc M3."
+    val readerItem = items?.firstOrNull { it.id == readerId }
+
+    fun closeReader() {
+        readerId = null
+        readerUrl = null
+        destinationName = Destination.MAIN.name
+    }
 
     LaunchedEffect(message) {
         val current = message ?: return@LaunchedEffect
@@ -72,12 +90,23 @@ private fun CollectionRoot(app: CollectionApp) {
     LaunchedEffect(destination, cacheRefresh) {
         if (destination == Destination.SETTINGS) {
             cacheBytes = withContext(Dispatchers.IO) { app.cacheManager.sizeBytes() }
+            loggedInNetTruyen = withContext(Dispatchers.IO) { app.secrets.loadNettruyenCookie() != null }
         }
+    }
+    LaunchedEffect(readerId, items) {
+        val current = items
+        if (readerId != null && current != null && current.none { it.id == readerId }) closeReader()
+    }
+    LaunchedEffect(selectedId, items) {
+        val current = items
+        if (selectedId != null && current != null && current.none { it.id == selectedId }) selectedId = null
     }
     BackHandler(enabled = destination != Destination.MAIN || selectedId != null) {
         when {
             selectedId != null -> selectedId = null
-            destination == Destination.XIAOMI -> destinationName = Destination.SETTINGS.name
+            destination == Destination.READER -> closeReader()
+            destination == Destination.LOGIN || destination == Destination.XIAOMI ->
+                destinationName = Destination.SETTINGS.name
             destination == Destination.SETTINGS -> destinationName = Destination.MAIN.name
         }
     }
@@ -105,32 +134,81 @@ private fun CollectionRoot(app: CollectionApp) {
         }
     }
 
-    fun openReader(item: CollectionItem) {
-        val link = item.readUrl ?: item.sourceUrl
-        if (link == null) {
-            message = "Truyện chưa có liên kết để đọc"
-        } else if (!openExternalUrl(context, link) { message = it }) {
-            message = "Truyện chưa có liên kết để đọc"
+    fun runScan() {
+        if (scanRunning) return
+        scanRunning = true
+        scanStatus = "Đang kiểm tra…"
+        scope.launch {
+            try {
+                val outcome = app.repository.scanAll { done, total ->
+                    mainHandler.post { scanStatus = "Đang kiểm tra $done/$total…" }
+                }
+                val fresh = outcome.freshCount
+                val failed = outcome.results.count { it.error != null }
+                val netFailure = outcome.results.any {
+                    it.error != null && it.reason in setOf("unreachable", "timeout", "login", "blocked")
+                }
+                val text = when {
+                    fresh > 0 -> "$fresh truyện có chương mới"
+                    failed > 0 && netFailure -> "Chưa kiểm tra được chương mới. Hãy bật WARP rồi bấm Kiểm tra."
+                    failed > 0 -> "Chưa kiểm tra được chương mới. Có $failed mục gặp lỗi nguồn."
+                    else -> "Không có chương mới"
+                } + if (outcome.added > 0) " · Đã thêm ${outcome.added} truyện theo dõi" else ""
+                scanStatus = text
+                message = text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                scanStatus = "Chưa kiểm tra được chương mới. Hãy thử lại."
+                message = scanStatus
+            } finally {
+                scanRunning = false
+            }
         }
+    }
+
+    fun openReader(item: CollectionItem) {
+        if (readerOpening || scanRunning) return
+        readerOpening = true
+        scope.launch {
+            try {
+                val url = app.repository.openUrlFor(item)
+                if (url == null) {
+                    message = "Truyện chưa có liên kết để đọc"
+                } else {
+                    readerId = item.id
+                    readerUrl = url
+                    destinationName = Destination.READER.name
+                }
+            } finally {
+                readerOpening = false
+            }
+        }
+    }
+
+    val visibleStatus = when {
+        readerOpening -> "Đang mở chương…"
+        scanRunning && scanStatus.isNullOrBlank() -> "Đang kiểm tra…"
+        else -> scanStatus
     }
 
     Box(Modifier.fillMaxSize()) {
         when (destination) {
             Destination.MAIN -> MainScreen(
                 items = items,
-                isRefreshing = false,
-                scanStatus = null,
-                onRefresh = { message = recentMessage },
-                onCheckNow = { message = recentMessage },
+                isRefreshing = scanRunning,
+                scanStatus = visibleStatus,
+                onRefresh = { runScan() },
+                onCheckNow = { runScan() },
                 onOpenSettings = { destinationName = Destination.SETTINGS.name },
-                onRead = ::openReader,
+                onRead = { openReader(it) },
                 onDetail = { selectedId = it.id }
             )
 
             Destination.SETTINGS -> SettingsScreen(
                 settings = settings,
                 cacheBytes = cacheBytes,
-                loggedInNetTruyen = false,
+                loggedInNetTruyen = loggedInNetTruyen,
                 onBack = { destinationName = Destination.MAIN.name },
                 onNotifications = { app.settings.setNotifications(it) },
                 onSetTime = { hour, minute ->
@@ -146,11 +224,59 @@ private fun CollectionRoot(app: CollectionApp) {
                         message = "Đã xoá cache ảnh bìa"
                     }
                 },
-                onNetTruyenLogin = { message = "Đăng nhập NetTruyen sẽ có ở mốc M3." },
-                onNetTruyenLogout = { message = "Đăng xuất NetTruyen sẽ có ở mốc M3." },
+                onNetTruyenLogin = { destinationName = Destination.LOGIN.name },
+                onNetTruyenLogout = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.secrets.clearNettruyenCookie() }
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                        loggedInNetTruyen = false
+                        message = "Đã đăng xuất NetTruyen"
+                    }
+                },
                 onXiaomiGuide = { destinationName = Destination.XIAOMI.name },
                 onSync = { message = "Đồng bộ trực tiếp sẽ có ở mốc M5." }
             )
+
+            Destination.LOGIN -> LoginScreen(
+                secrets = app.secrets,
+                onBack = { destinationName = Destination.SETTINGS.name },
+                onLoggedIn = {
+                    loggedInNetTruyen = true
+                    destinationName = Destination.SETTINGS.name
+                    message = "Đã lưu đăng nhập NetTruyen"
+                },
+                onMessage = { message = it }
+            )
+
+            Destination.READER -> {
+                val url = readerUrl
+                if (readerItem != null && url != null) {
+                    ReaderScreen(
+                        item = readerItem,
+                        initialUrl = url,
+                        repository = app.repository,
+                        secrets = app.secrets,
+                        onPageUrl = { pageUrl ->
+                            readerUrl = pageUrl
+                            scope.launch { app.repository.onReaderUrlChanged(readerItem.id, pageUrl) }
+                        },
+                        onClose = { closeReader() },
+                        onMessage = { message = it }
+                    )
+                } else {
+                    MainScreen(
+                        items = items,
+                        isRefreshing = false,
+                        scanStatus = visibleStatus,
+                        onRefresh = { runScan() },
+                        onCheckNow = { runScan() },
+                        onOpenSettings = { destinationName = Destination.SETTINGS.name },
+                        onRead = { openReader(it) },
+                        onDetail = { selectedId = it.id }
+                    )
+                }
+            }
 
             Destination.XIAOMI -> XiaomiGuideScreen(onBack = { destinationName = Destination.SETTINGS.name })
         }
@@ -167,7 +293,5 @@ private fun CollectionRoot(app: CollectionApp) {
             onDismiss = { selectedId = null },
             onMessage = { message = it }
         )
-    } else if (selectedId != null && items != null) {
-        LaunchedEffect(selectedId, items) { selectedId = null }
     }
 }
