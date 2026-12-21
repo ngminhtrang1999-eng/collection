@@ -74,16 +74,32 @@ export async function refreshOne(item: Item): Promise<RefreshResult> {
   }
 }
 
+/** Options for one scan run over the whole list. */
+export interface RefreshAllOptions {
+  respectMute?: boolean
+  onProgress?: (done: number, total: number) => void
+}
+
 /**
  * Refresh all trackable items sequentially (polite to source sites).
  * `respectMute` skips muted items (used by the background scheduler).
+ * `onProgress(done, total)` fires once with 0 and after every item, including skipped ones.
  * `fresh` lists items that gained a NEW unread chapter this run.
  */
-export async function refreshAllCore(opts: { respectMute?: boolean } = {}): Promise<RefreshOutcome> {
+export async function refreshAllCore(opts: RefreshAllOptions = {}): Promise<RefreshOutcome> {
   if (!net.isOnline()) return { results: [], fresh: [] }
   let items = db.listItems().filter((i) => i.status === 'watching' || i.status === 'plan')
   if (opts.respectMute) items = items.filter((i) => !i.muted)
   items = items.filter((i) => !!(i.source_url || i.anilist_id))
+
+  const total = items.length
+  let done = 0
+  // counts every item this loop hands over, skipped ones included
+  const step = (): void => {
+    done += 1
+    opts.onProgress?.(done, total)
+  }
+  opts.onProgress?.(0, total)
 
   const results: RefreshResult[] = []
   const fresh: FreshHit[] = []
@@ -91,8 +107,14 @@ export async function refreshAllCore(opts: { respectMute?: boolean } = {}): Prom
   for (const listed of items) {
     if (appQuitting() || !db.isOpen()) break
     const current = db.getItem(listed.id)
-    if (!current) continue
-    if (current.status !== 'watching' && current.status !== 'plan') continue
+    if (!current) {
+      step()
+      continue
+    }
+    if (current.status !== 'watching' && current.status !== 'plan') {
+      step()
+      continue
+    }
     const it = current
     const before = it.latest
     const host = hostFor(it)
@@ -128,11 +150,15 @@ export async function refreshAllCore(opts: { respectMute?: boolean } = {}): Prom
       }
     }
     const after = db.getItem(it.id)
-    if (!after) continue
+    if (!after) {
+      step()
+      continue
+    }
     results.push(r)
     if (r.latest > before && r.latest > after.current) {
       fresh.push({ item: after, from: before, to: r.latest })
     }
+    step()
   }
   return { results, fresh }
 }

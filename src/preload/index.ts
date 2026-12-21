@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { CollectionAPI } from '../shared/types'
+import type { CollectionAPI, ScanProgress } from '../shared/types'
 
 const api: CollectionAPI = {
   list: () => ipcRenderer.invoke('list'),
@@ -31,6 +31,11 @@ const api: CollectionAPI = {
     const handler = (_e: unknown, n: number): void => cb(n)
     ipcRenderer.on('items-changed', handler)
     return () => ipcRenderer.removeListener('items-changed', handler)
+  },
+  onScanProgress: (cb) => {
+    const handler = (_e: unknown, p: ScanProgress | null): void => cb(p)
+    ipcRenderer.on('scan-progress', handler)
+    return () => ipcRenderer.removeListener('scan-progress', handler)
   }
 }
 

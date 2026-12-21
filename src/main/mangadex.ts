@@ -71,7 +71,7 @@ export async function importMangaDex(url: string): Promise<ImportResult> {
     current = parseFloat(data.attributes.chapter ?? '0') || 0
     mangaId = data.relationships.find((r) => r.type === 'manga')?.id ?? mangaId
   }
-  if (!mangaId) throw new Error('Could not resolve MangaDex title id')
+  if (!mangaId) throw new Error('Không xác định được mã truyện MangaDex')
 
   const mj = await getJson(`${API}/manga/${mangaId}?includes[]=cover_art`)
   const m = mj.data as {

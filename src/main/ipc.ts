@@ -112,7 +112,7 @@ export function registerIpc(applyAutostart: AutostartFn): void {
   ipcMain.handle('exportData', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender) ?? undefined
     const { canceled, filePath } = await dialog.showSaveDialog(win!, {
-      title: 'Export collection',
+      title: 'Xuất bộ sưu tập',
       defaultPath: 'collection-backup.json',
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
@@ -130,7 +130,7 @@ export function registerIpc(applyAutostart: AutostartFn): void {
   ipcMain.handle('importData', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender) ?? undefined
     const { canceled, filePaths } = await dialog.showOpenDialog(win!, {
-      title: 'Import collection',
+      title: 'Nhập bộ sưu tập',
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })

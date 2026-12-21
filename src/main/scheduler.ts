@@ -2,6 +2,7 @@ import { Notification, BrowserWindow } from 'electron'
 import { refreshAllCore, type FreshHit, type RefreshOutcome } from './refresh'
 import { getSettings } from './settings'
 import { appQuitting } from './app-state'
+import type { ScanProgress } from '../shared/types'
 
 let timer: ReturnType<typeof setInterval> | null = null
 let running: Promise<RefreshOutcome> | null = null
@@ -24,18 +25,27 @@ export function emitBadgeChanged(): void {
   onBadge?.()
 }
 
+/** Live scan progress for every run (manual, scheduled, tray). null = the run is over. */
+function sendScanProgress(p: ScanProgress | null): void {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed()) continue
+    w.webContents.send('scan-progress', p)
+  }
+}
+
 function notify(fresh: FreshHit[]): void {
   const items = fresh.filter((f) => !f.item.muted)
   if (!items.length) return
   if (!Notification.isSupported()) return
+  const unit = (movie: boolean): string => (movie ? 'tập' : 'chương')
   const n =
     items.length === 1
       ? new Notification({
           title: items[0].item.title,
-          body: `Đã có chương mới: ${items[0].to}`
+          body: `Đã có ${unit(items[0].item.type === 'movie')} mới: ${items[0].to}`
         })
       : new Notification({
-          title: `${items.length} truyện có chương mới`,
+          title: `${items.length} mục có phần mới`,
           body: items
             .slice(0, 5)
             .map((f) => `${f.item.title} → ${f.to}`)
@@ -58,7 +68,10 @@ export function runRefresh(opts: { respectMute?: boolean } = {}): Promise<Refres
   if (running) return running
   running = (async (): Promise<RefreshOutcome> => {
     try {
-      const outcome = await refreshAllCore({ respectMute: opts.respectMute })
+      const outcome = await refreshAllCore({
+        respectMute: opts.respectMute,
+        onProgress: (done, total) => sendScanProgress({ done, total })
+      })
       // quitting: no dialogs, no reload ping to a window that is on its way out
       if (appQuitting()) return outcome
       if (
@@ -71,6 +84,7 @@ export function runRefresh(opts: { respectMute?: boolean } = {}): Promise<Refres
       emitItemsChanged(outcome.fresh.length)
       return outcome
     } finally {
+      sendScanProgress(null)
       running = null
     }
   })()

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AniListResult, Item, ItemType, NewItem } from '../../../shared/types'
+import { errorText } from '../../../shared/error-text'
 import { toast } from '../toast'
 
 const TYPES: { v: ItemType; label: string }[] = [
-  { v: 'movie', label: 'Movie/Series' },
-  { v: 'ln', label: 'Light Novel' },
-  { v: 'comic', label: 'Comic/Manga' }
+  { v: 'movie', label: 'Phim / Series' },
+  { v: 'ln', label: 'Light novel' },
+  { v: 'comic', label: 'Truyện tranh' }
 ]
 
 export default function AddModal({
@@ -38,6 +39,7 @@ export default function AddModal({
   const [ntWho, setNtWho] = useState<string | null>(null)
   const [ntOpen, setNtOpen] = useState(false)
   const [cookieRaw, setCookieRaw] = useState('')
+  const downOnOverlay = useRef(false)
 
   useEffect(() => {
     window.api
@@ -45,6 +47,15 @@ export default function AddModal({
       .then((s) => setNtWho(s.loggedIn ? s.user ?? 'nettruyen.gg' : null))
       .catch(() => setNtWho(null))
   }, [])
+
+  // Esc closes this modal
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   /** Import every comic the account follows on nettruyen.gg (asks to log in if needed). */
   const syncNettruyen = async (): Promise<void> => {
@@ -55,7 +66,7 @@ export default function AddModal({
         toast('Đăng nhập NetTruyen trong cửa sổ vừa mở, rồi đợi app tự import…')
         const l = await window.api.ntLogin()
         if (!l.ok) {
-          toast(l.error ?? 'Login cancelled', 'error')
+          toast(errorText(l.error ?? 'Đã huỷ đăng nhập'), 'error')
           return
         }
         const s = await window.api.ntStatus()
@@ -63,7 +74,7 @@ export default function AddModal({
         r = await window.api.ntSync()
       }
       if (!r.ok) {
-        toast(r.error ? 'NetTruyen error: ' + r.error : 'NetTruyen sync failed', 'error')
+        toast(r.error ? 'Lỗi NetTruyen: ' + errorText(r.error) : 'Đồng bộ NetTruyen thất bại', 'error')
         return
       }
       if (r.total === 0) {
@@ -71,12 +82,12 @@ export default function AddModal({
         return
       }
       toast(
-        `NetTruyen: +${r.added} mới · ${r.updated} đã có · ${r.total} đang theo dõi`,
+        `NetTruyen: thêm ${r.added} · cập nhật ${r.updated} · đang theo dõi ${r.total}`,
         r.added > 0 ? 'success' : 'info'
       )
       await onSynced()
     } catch (e) {
-      toast('NetTruyen error: ' + e, 'error')
+      toast('Lỗi NetTruyen: ' + errorText(e), 'error')
     } finally {
       setNtBusy(false)
     }
@@ -91,7 +102,7 @@ export default function AddModal({
         toast('Cookie không hợp lệ hoặc đã hết hạn (kiểm tra lại n_user / .ASPXAUTH)', 'error')
         return
       }
-      toast(`Đã lưu ${r.count} cookie — bấm "Sync followed comics"`, 'success')
+      toast(`Đã lưu ${r.count} cookie — bấm "Đồng bộ truyện đã theo dõi"`, 'success')
       setNtOpen(false)
       setCookieRaw('')
       const s = await window.api.ntStatus()
@@ -115,9 +126,9 @@ export default function AddModal({
       setTotal(r.total)
       setAnilistId(null)
       setResults([])
-      if (!r.title) toast('Could not get the title — site may be unsupported. Edit it below.', 'error')
+      if (!r.title) toast('Không lấy được tên — trang này có thể chưa được hỗ trợ. Hãy tự nhập tên bên dưới.', 'error')
     } catch (e) {
-      toast('Import error: ' + e, 'error')
+      toast('Lỗi nhập link: ' + errorText(e), 'error')
     } finally {
       setImporting(false)
     }
@@ -129,7 +140,7 @@ export default function AddModal({
     try {
       setResults(await window.api.searchAniList(query.trim(), type))
     } catch (e) {
-      toast('AniList error: ' + e, 'error')
+      toast('Lỗi AniList: ' + errorText(e), 'error')
     } finally {
       setSearching(false)
     }
@@ -146,7 +157,7 @@ export default function AddModal({
 
   const save = async (): Promise<void> => {
     if (!title.trim()) {
-      toast('Title required', 'error')
+      toast('Chưa nhập tên', 'error')
       return
     }
     setSaving(true)
@@ -166,20 +177,31 @@ export default function AddModal({
     }
     try {
       const added = await window.api.add(item)
-      toast(`Added "${added.title}"`, 'success')
+      toast(`Đã thêm "${added.title}"`, 'success')
       await onAdded(added)
     } catch (e) {
-      toast('Save error: ' + e, 'error')
+      toast('Lỗi lưu: ' + errorText(e), 'error')
       setSaving(false)
     }
   }
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="overlay"
+      onMouseDown={(e) => {
+        downOnOverlay.current = e.target === e.currentTarget
+      }}
+      onMouseUp={(e) => {
+        const startedOutside = downOnOverlay.current
+        downOnOverlay.current = false
+        // press started inside the panel (text selection) → release outside does not close
+        if (startedOutside && e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Thêm vào bộ sưu tập">
         <div className="modal-head">
-          <h3>Add to collection</h3>
-          <button className="x" onClick={onClose}>
+          <h3>Thêm vào bộ sưu tập</h3>
+          <button className="x" onClick={onClose} aria-label="Đóng">
             ✕
           </button>
         </div>
@@ -191,7 +213,7 @@ export default function AddModal({
           </label>
           <div className="inline">
             <button className="btn primary" onClick={syncNettruyen} disabled={ntBusy}>
-              {ntBusy ? '…' : ntWho ? 'Sync followed comics' : 'Đăng nhập & sync'}
+              {ntBusy ? '…' : ntWho ? 'Đồng bộ truyện đã theo dõi' : 'Đăng nhập & đồng bộ'}
             </button>
             <button
               className="btn ghost"
@@ -209,7 +231,7 @@ export default function AddModal({
                   toast('Đã đăng xuất NetTruyen', 'success')
                 }}
               >
-                Sign out
+                Đăng xuất
               </button>
             )}
           </div>
@@ -236,7 +258,7 @@ export default function AddModal({
         <div className="divider">— hoặc thêm từng truyện —</div>
 
         <div className="field import-box">
-          <label>📋 Paste the chapter link you&apos;re on → auto-fetch title + cover + chapter</label>
+          <label>📋 Dán link chương bạn đang đọc → tự lấy tên + bìa + số chương</label>
           <div className="inline">
             <input
               value={chapUrl}
@@ -245,12 +267,12 @@ export default function AddModal({
               onKeyDown={(e) => e.key === 'Enter' && importFromChap()}
             />
             <button className="btn primary" onClick={importFromChap} disabled={importing}>
-              {importing ? '…' : 'Fetch'}
+              {importing ? '…' : 'Lấy thông tin'}
             </button>
           </div>
         </div>
 
-        <div className="divider">— or —</div>
+        <div className="divider">— hoặc —</div>
 
         <div className="field-row">
           {TYPES.map((t) => (
@@ -265,16 +287,16 @@ export default function AddModal({
         </div>
 
         <div className="field">
-          <label>Search AniList (cover + metadata)</label>
+          <label>Tìm trên AniList (bìa + thông tin)</label>
           <div className="inline">
             <input
               value={query}
-              placeholder="series / movie title…"
+              placeholder="tên phim / series…"
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && search()}
             />
             <button className="btn" onClick={search} disabled={searching}>
-              {searching ? '…' : 'Search'}
+              {searching ? '…' : 'Tìm'}
             </button>
           </div>
         </div>
@@ -299,20 +321,20 @@ export default function AddModal({
           {cover && <img className="picked-cover" src={cover} alt="" />}
           <div className="picked-fields">
             <div className="field">
-              <label>Title</label>
+              <label>Tên</label>
               <input value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
             <div className="field">
-              <label>Reading / watching page link (for auto-updates)</label>
+              <label>Link trang truyện / phim (để tự cập nhật)</label>
               <input
                 value={sourceUrl}
-                placeholder="https://… series chapter-list page"
+                placeholder="https://… trang danh sách chương"
                 onChange={(e) => setSourceUrl(e.target.value)}
               />
             </div>
             <div className="field half">
               <div>
-                <label>Current chapter / episode</label>
+                <label>Chương / tập hiện tại</label>
                 <input
                   type="number"
                   value={current}
@@ -320,7 +342,7 @@ export default function AddModal({
                 />
               </div>
               <div>
-                <label>Total (if known)</label>
+                <label>Tổng số (nếu biết)</label>
                 <input
                   type="number"
                   value={total ?? ''}
@@ -333,10 +355,10 @@ export default function AddModal({
 
         <div className="modal-foot">
           <button className="btn ghost" onClick={onClose}>
-            Cancel
+            Huỷ
           </button>
           <button className="btn primary" onClick={save} disabled={saving}>
-            {saving ? 'Saving…' : 'Save'}
+            {saving ? 'Đang lưu…' : 'Lưu'}
           </button>
         </div>
       </div>

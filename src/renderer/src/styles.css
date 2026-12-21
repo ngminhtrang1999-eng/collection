@@ -174,8 +174,16 @@ body {
 .row {
   margin: 28px 0 8px;
 }
+.row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 40px;
+  margin-bottom: 12px;
+}
 .row-title {
-  margin: 0 0 12px 40px;
+  margin: 0;
   font-size: 18px;
   font-weight: 600;
 }
@@ -186,6 +194,13 @@ body {
   padding: 6px 40px 18px;
   scrollbar-width: thin;
   scrollbar-color: #444 transparent;
+}
+.row-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 170px);
+  justify-content: start;
+  gap: 14px;
+  padding: 6px 40px 18px;
 }
 .row-scroller::-webkit-scrollbar {
   height: 8px;
@@ -275,9 +290,19 @@ body {
 .card-title {
   font-size: 13px;
   font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.card-title .title-text {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.note-mark {
+  flex: 0 0 auto;
+  font-size: 11px;
 }
 .card-sub {
   font-size: 12px;
@@ -633,4 +658,74 @@ body {
   gap: 10px;
   margin-top: 18px;
   flex-wrap: wrap;
+}
+
+/* ---- card: keyboard focus + quick +1 (shown on hover/focus) ---- */
+.card:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 3px;
+  border-radius: var(--radius);
+}
+.quick-plus {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 1;
+  border: none;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 20px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.card:hover .quick-plus,
+.card:focus-within .quick-plus {
+  opacity: 1;
+}
+.quick-plus:hover {
+  background: var(--red);
+}
+.quick-plus:focus {
+  opacity: 1;
+  outline: 2px solid var(--text);
+}
+
+/* ---- scan progress ---- */
+.scanbar {
+  /* anchored to the sticky top bar (bottom edge), so it never shifts the layout */
+  position: absolute;
+  left: 40px;
+  right: 40px;
+  bottom: 0;
+  height: 3px;
+  background: #2a2a2a;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.scanbar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--red);
+  transition: width 0.25s;
+}
+
+/* ---- detail extras ---- */
+.hint.warn {
+  color: #e8c468;
+}
+.note-input {
+  width: 100%;
+  min-height: 70px;
+  resize: vertical;
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  color: var(--text);
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-family: inherit;
 }

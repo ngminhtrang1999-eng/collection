@@ -4,6 +4,7 @@ import * as cheerio from 'cheerio'
 import * as db from './db'
 import { fetchImageNode } from './browser'
 import { sameSite } from './parse'
+import { syncPatch } from './sync-policy'
 import { SourceError, toSourceError } from './source-error'
 import type { Item, NetTruyenSyncResult } from '../shared/types'
 
@@ -53,7 +54,7 @@ export function parseCookiePairs(raw: string): [string, string][] {
 /** Store a manually pasted cookie header so later syncs work without a login window. */
 export async function saveCookieRaw(raw: string): Promise<number> {
   const pairs = parseCookiePairs(raw)
-  if (!pairs.length) throw new Error('No cookies found in that string')
+  if (!pairs.length) throw new Error('Không tìm thấy cookie nào trong chuỗi đã dán')
   for (const [name, value] of pairs) {
     await ntSession()
       .cookies.set({ url: `${HOST}/`, name, value, path: '/', secure: true })
@@ -285,7 +286,7 @@ async function verifyLogin(cookie: string): Promise<boolean> {
 export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolean; error?: string }> {
   if (loginWin && !loginWin.isDestroyed()) {
     loginWin.focus()
-    return { ok: false, error: 'Login window already open' }
+    return { ok: false, error: 'Cửa sổ đăng nhập NetTruyen đang mở' }
   }
   const pre = await activeCookie()
   if (pre && (await verifyLogin(pre))) return { ok: true }
@@ -314,7 +315,7 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
   const deadline = Date.now() + 5 * 60 * 1000
   try {
     while (Date.now() < deadline) {
-      if (win.isDestroyed()) return { ok: false, error: 'Login cancelled' }
+      if (win.isDestroyed()) return { ok: false, error: 'Đã huỷ đăng nhập' }
       const header = await jarCookieHeader()
       if (header && (await verifyLogin(header))) {
         saveCookie(header)
@@ -322,7 +323,7 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
       }
       await sleep(1500)
     }
-    return { ok: false, error: 'Login timed out' }
+    return { ok: false, error: 'Đăng nhập NetTruyen quá thời gian chờ' }
   } finally {
     loginWin = null
     if (!win.isDestroyed()) win.destroy()
@@ -414,14 +415,14 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
   for (const c of comics) {
     const hit = byUrl.get(norm(c.url)) || byTitle.get(titleKey(c.title))
     if (hit) {
-      // already tracked: only sync the chapter counter when it is the same page
+      // already tracked: sync progress/latest/cover/read-link only when it is the same page
       if (norm(hit.source_url) === norm(c.url)) {
-        const patch: Partial<Item> = {}
-        if (c.latest > hit.latest) patch.latest = c.latest
-        if (!hit.cover_url && c.cover) patch.cover_url = covers.get(c.url) ?? c.cover
-        if (!hit.read_url && c.currentUrl) patch.read_url = c.currentUrl
-        if (Object.keys(patch).length) db.updateItem(hit.id, patch)
-        updated++
+        const patch = syncPatch(hit, c, covers.get(c.url))
+        // only items that actually changed count as updated
+        if (Object.keys(patch).length) {
+          db.updateItem(hit.id, patch)
+          updated++
+        }
       } else {
         skipped++
         skippedTitles.push(c.title)

@@ -20,11 +20,11 @@ export function createTray(getWindow: () => BrowserWindow | null, onRefresh: () 
   }
 
   const menu = Menu.buildFromTemplate([
-    { label: 'Open Collection', click: show },
-    { label: '↻ Check for updates', click: onRefresh },
+    { label: 'Mở Collection', click: show },
+    { label: '↻ Kiểm tra chương mới', click: onRefresh },
     { type: 'separator' },
     {
-      label: 'Quit',
+      label: 'Thoát',
       click: () => {
         markQuitting()
         app.quit()
@@ -38,5 +38,5 @@ export function createTray(getWindow: () => BrowserWindow | null, onRefresh: () 
 }
 
 export function setTrayBadge(tray: Tray, count: number): void {
-  tray.setToolTip(count > 0 ? `Collection — ${count} new` : 'Collection')
+  tray.setToolTip(count > 0 ? `Collection — ${count} chương mới` : 'Collection')
 }

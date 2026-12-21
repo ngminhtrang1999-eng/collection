@@ -114,6 +114,12 @@ export interface RefreshResult {
   movedTo?: string
 }
 
+/** Live progress of one scan run, pushed to the renderer as `scan-progress`; null = run finished. */
+export interface ScanProgress {
+  done: number
+  total: number
+}
+
 // API surface exposed on window.api via preload
 export interface CollectionAPI {
   list: () => Promise<Item[]>
@@ -140,4 +146,6 @@ export interface CollectionAPI {
   ntSync: () => Promise<NetTruyenSyncResult>
   // main → renderer: background refresh finished (reload list); payload = new-chapter count
   onItemsChanged: (cb: (newCount: number) => void) => () => void
+  // main → renderer: live progress of a scan run (manual, scheduled or tray); null = done
+  onScanProgress: (cb: (p: ScanProgress | null) => void) => () => void
 }
