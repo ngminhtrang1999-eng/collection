@@ -31,10 +31,17 @@ type EditForm = {
   title: string
   type: ItemType
   cover_url: string
+  // true = the stored cover is a local file reference or inlined image: the field starts
+  // empty and an empty field means "keep it", never "delete it"
+  coverStored: boolean
   source_url: string
   read_url: string
   total: number | null
 }
+
+/** Covers this machine already holds for the item — a cover:// file or a data: image. */
+const isStoredCover = (url: string | null): boolean =>
+  !!url && (url.startsWith('cover://') || url.toLowerCase().startsWith('data:image/'))
 
 export default function DetailModal({
   item,
@@ -58,7 +65,8 @@ export default function DetailModal({
   const formFromItem = (): EditForm => ({
     title: item.title,
     type: item.type,
-    cover_url: item.cover_url ?? '',
+    cover_url: isStoredCover(item.cover_url) ? '' : (item.cover_url ?? ''),
+    coverStored: isStoredCover(item.cover_url),
     source_url: item.source_url ?? '',
     read_url: item.read_url ?? '',
     total: item.total
@@ -235,7 +243,11 @@ export default function DetailModal({
     // only fields the user actually changed — never overwrite a background update of the rest
     if (form.title.trim() !== base.title.trim()) patch.title = form.title.trim()
     if (form.type !== base.type) patch.type = form.type
-    if (form.cover_url.trim() !== base.cover_url.trim()) patch.cover_url = form.cover_url.trim() || null
+    // a stored cover keeps its field empty: only a newly typed URL changes it,
+    // clearing the field only deletes a cover that is shown as a URL
+    if (form.cover_url.trim() !== base.cover_url.trim()) {
+      if (form.cover_url.trim() || !base.coverStored) patch.cover_url = form.cover_url.trim() || null
+    }
     if (form.source_url.trim() !== base.source_url.trim()) patch.source_url = form.source_url.trim() || null
     if (form.read_url.trim() !== base.read_url.trim()) patch.read_url = form.read_url.trim() || null
     if (form.total !== base.total) patch.total = form.total
@@ -352,6 +364,7 @@ export default function DetailModal({
                 value={form.cover_url}
                 onChange={(e) => setForm({ ...form, cover_url: e.target.value })}
               />
+              {form.coverStored && <p className="hint">Đang dùng ảnh đã lưu</p>}
             </div>
             <div className="field">
               <label>Trang series (nguồn tự cập nhật)</label>

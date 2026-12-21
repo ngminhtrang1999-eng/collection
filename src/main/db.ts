@@ -11,6 +11,7 @@ import {
 } from 'fs'
 import { dirname, join } from 'path'
 import { backupName, filesToPrune } from './backup-policy'
+import { storeCover } from './covers'
 import type { Item, NewItem } from '../shared/types'
 
 const KEEP_BACKUPS = 7
@@ -140,6 +141,51 @@ export function initDb(): void {
     d.run('ALTER TABLE items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0')
   }
   if (!has('last_ok')) d.run('ALTER TABLE items ADD COLUMN last_ok INTEGER')
+  migrateCoversToFiles(d)
+}
+
+/**
+ * Older releases stored every cover as a data:image/... base64 string inside the row,
+ * which made list() ship megabytes per reload. Convert those rows to cover:// file
+ * references (covers.ts). One transaction; only cover_url is written, so updated_at
+ * stays untouched — a conversion is not an edit. Rows that cannot be converted (broken
+ * base64, unwritable disk) stay as they are, and any failure rolls back, warns and lets
+ * the app start normally with the old values. A second start does nothing: converted
+ * rows no longer look like data URLs.
+ */
+function migrateCoversToFiles(d: Database): void {
+  let changed = 0
+  try {
+    d.run('BEGIN')
+    try {
+      const rows = d.all(
+        "SELECT id, cover_url FROM items WHERE cover_url LIKE 'data:image/%'"
+      ) as unknown as { id: number; cover_url: string }[]
+      for (const r of rows) {
+        const ref = storeCover(r.cover_url)
+        if (!ref || ref === r.cover_url) continue // unchanged: keep the row as it is
+        d.run('UPDATE items SET cover_url = ? WHERE id = ?', [ref, r.id])
+        changed++
+      }
+      d.run('COMMIT')
+    } catch (e) {
+      try {
+        d.run('ROLLBACK')
+      } catch {
+        /* transaction already gone */
+      }
+      throw e
+    }
+  } catch (e) {
+    console.warn('cover migration failed:', e)
+    return
+  }
+  if (!changed) return
+  try {
+    d.run('VACUUM') // after the commit: give the freed base64 back to the disk
+  } catch (e) {
+    console.warn('vacuum failed:', e)
+  }
 }
 
 /**
@@ -214,7 +260,7 @@ export function addItem(it: NewItem): Item | null {
     [
       it.type,
       it.title,
-      it.cover_url ?? null,
+      storeCover(it.cover_url ?? null), // data URLs land in covers/ (every path: add, import, sync)
       it.source_url ?? null,
       it.read_url ?? null,
       it.anilist_id ?? null,
@@ -292,7 +338,8 @@ export function updateItem(
   const effective: Record<string, unknown> = {}
   for (const k of Object.keys(patch)) {
     if ((EDITABLE as readonly string[]).includes(k)) {
-      effective[k] = (patch as Record<string, unknown>)[k]
+      const v = (patch as Record<string, unknown>)[k]
+      effective[k] = k === 'cover_url' ? storeCover(typeof v === 'string' ? v : null) : v
     }
   }
   const identityKeys = ['source_url', 'anilist_id', 'adapter'] as const
@@ -320,6 +367,10 @@ export function updateItem(
   return getItem(id)
 }
 
+/**
+ * The row goes, its cover file stays: covers/ is never garbage-collected because the
+ * daily snapshots in backups/ still reference those names (see covers.ts).
+ */
 export function removeItem(id: number): void {
   if (!db) return
   db.run('DELETE FROM items WHERE id = ?', [id])

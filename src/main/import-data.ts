@@ -23,7 +23,11 @@ function httpUrl(v: unknown): string | null {
   }
 }
 
-/** Covers may also be inlined data: URLs — that is how offline nettruyen covers are stored. */
+/**
+ * Covers may also be inlined data: URLs — that is how offline nettruyen covers are stored.
+ * A `cover://` reference from an export points at files on the old machine, so it is not
+ * accepted here: httpUrl below returns null for it and the item imports without a cover.
+ */
 function imageUrl(v: unknown): string | null {
   if (typeof v !== 'string') return null
   const s = v.trim()

@@ -6,6 +6,7 @@ import { importFromUrl, nextChapterUrl } from './scraper'
 import { chapterNumFromUrl } from './parse'
 import { safeHttpUrl } from './safe-url'
 import { parseBackup } from './import-data'
+import { inlineCover } from './covers'
 import * as nt from './nettruyen'
 import { refreshOne } from './refresh'
 import { getSettings, setSettings } from './settings'
@@ -119,7 +120,10 @@ export function registerIpc(applyAutostart: AutostartFn): void {
     if (canceled || !filePath) return { ok: false, count: 0 }
     const items = db.listItems().map((it) => {
       const o: Record<string, unknown> = {}
-      for (const f of EXPORT_FIELDS) o[f] = it[f]
+      for (const f of EXPORT_FIELDS) {
+        // the JSON must stay self-contained: a cover:// file reference is inlined again
+        o[f] = f === 'cover_url' ? inlineCover(it.cover_url) : it[f]
+      }
       return o
     })
     const payload = { app: 'collection', version: 2, exported_at: Date.now(), items }

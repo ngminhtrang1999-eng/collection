@@ -1,7 +1,8 @@
-import { app, BrowserWindow, shell, Tray } from 'electron'
+import { app, BrowserWindow, protocol, shell, Tray } from 'electron'
 import { join } from 'path'
 import { initDb, closeDb, listItems } from './db'
 import { registerIpc } from './ipc'
+import { readCoverFor } from './covers'
 import { createTray, trayIcon, setTrayBadge } from './tray'
 import { getSettings } from './settings'
 import { safeHttpUrl } from './safe-url'
@@ -31,6 +32,30 @@ if (!gotTheLock) {
 }
 
 const startHidden = process.argv.includes('--hidden')
+
+// Cover files live in <userData>/covers and reach the window through cover://img/<name>.
+// Must happen before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'cover', privileges: { standard: true, secure: true } }
+])
+
+/**
+ * Serve cover:// references from covers/. fileFromCoverRef (inside readCoverFor) is the
+ * only path from a URL to a file name, so a crafted address cannot escape the folder.
+ */
+function registerCoverProtocol(): void {
+  protocol.handle('cover', async (request) => {
+    const img = await readCoverFor(request.url)
+    if (!img) return new Response('Not found', { status: 404 })
+    return new Response(new Uint8Array(img.bytes), {
+      headers: {
+        'Content-Type': img.mime,
+        // the name is the hash of the bytes: this URL can never mean a different image
+        'Cache-Control': 'public, max-age=31536000, immutable'
+      }
+    })
+  })
+}
 
 function applyAutostart(enabled: boolean): void {
   app.setLoginItemSettings({
@@ -100,6 +125,7 @@ app.whenReady().then(() => {
   // without the single-instance lock this process is only quitting — never touch the db
   if (!gotTheLock) return
   app.setAppUserModelId('com.collection.tracker') // required for Windows notifications
+  registerCoverProtocol() // before any window can load a cover:// image
   initDb()
   registerIpc(applyAutostart)
   createWindow()
