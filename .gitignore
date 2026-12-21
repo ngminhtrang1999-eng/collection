@@ -7,3 +7,9 @@ release/
 collection.db
 collection.db-*
 nettruyen-import.json
+.gradle-home/
+.android-home/
+android/local.properties
+android/**/build/
+android/.gradle/
+*.jks
