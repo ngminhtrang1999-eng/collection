@@ -60,6 +60,23 @@ export interface ImportResult {
   total: number | null
 }
 
+/** Result of importing every comic an account follows on nettruyen.gg. */
+export interface NetTruyenSyncResult {
+  ok: boolean
+  needLogin?: boolean
+  added: number
+  updated: number
+  skipped: number
+  total: number
+  skippedTitles?: string[]
+  error?: string
+}
+
+export interface NetTruyenStatus {
+  loggedIn: boolean
+  user: string | null
+}
+
 export interface RefreshResult {
   id: number
   latest: number
@@ -85,6 +102,12 @@ export interface CollectionAPI {
   importData: () => Promise<{ ok: boolean; added: number; skipped: number }>
   getSettings: () => Promise<Settings>
   setSettings: (patch: Partial<Settings>) => Promise<Settings>
+  // nettruyen.gg account sync (followed comics)
+  ntLogin: () => Promise<{ ok: boolean; error?: string }>
+  ntStatus: () => Promise<NetTruyenStatus>
+  ntSetCookie: (raw: string) => Promise<{ ok: boolean; count: number }>
+  ntSignOut: () => Promise<void>
+  ntSync: () => Promise<NetTruyenSyncResult>
   // main → renderer: background refresh finished (reload list); payload = new-chapter count
   onItemsChanged: (cb: (newCount: number) => void) => () => void
 }

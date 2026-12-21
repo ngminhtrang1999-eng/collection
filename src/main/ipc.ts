@@ -3,6 +3,7 @@ import { writeFile, readFile } from 'fs/promises'
 import * as db from './db'
 import { searchAniList } from './anilist'
 import { importFromUrl, nextChapterUrl } from './scraper'
+import * as nt from './nettruyen'
 import { refreshOne, refreshAllCore } from './refresh'
 import { getSettings, setSettings } from './settings'
 import { restartScheduler } from './scheduler'
@@ -128,5 +129,34 @@ export function registerIpc(applyAutostart: AutostartFn): void {
     if ('refreshMinutes' in patch) restartScheduler()
     if ('autostart' in patch) applyAutostart(next.autostart)
     return next
+  })
+
+  // ---- nettruyen.gg account: log in once, then import every followed comic ----
+  ipcMain.handle('ntLogin', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender) ?? null
+    return nt.login(win)
+  })
+
+  ipcMain.handle('ntStatus', () => nt.status())
+
+  ipcMain.handle('ntSetCookie', async (_e, raw: string) => {
+    try {
+      const count = await nt.saveCookieRaw(raw)
+      const s = await nt.status()
+      return { ok: s.loggedIn, count }
+    } catch {
+      return { ok: false, count: 0 }
+    }
+  })
+
+  ipcMain.handle('ntSignOut', async () => {
+    await nt.clearCookies()
+  })
+
+  ipcMain.handle('ntSync', async () => {
+    const res = await nt.syncFollowed()
+    // background notification badge is derived from the list — nudge the renderer
+    BrowserWindow.getAllWindows()[0]?.webContents.send('items-changed', 0)
+    return res
   })
 }

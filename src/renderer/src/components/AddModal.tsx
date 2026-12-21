@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AniListResult, Item, ItemType, NewItem } from '../../../shared/types'
 import { toast } from '../toast'
 
@@ -10,10 +10,12 @@ const TYPES: { v: ItemType; label: string }[] = [
 
 export default function AddModal({
   onClose,
-  onAdded
+  onAdded,
+  onSynced
 }: {
   onClose: () => void
   onAdded: (item: Item) => void | Promise<void>
+  onSynced: () => void | Promise<void>
 }): JSX.Element {
   const [type, setType] = useState<ItemType>('comic')
   const [query, setQuery] = useState('')
@@ -31,6 +33,73 @@ export default function AddModal({
   const [chapUrl, setChapUrl] = useState('')
   const [readUrl, setReadUrl] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+
+  const [ntBusy, setNtBusy] = useState(false)
+  const [ntWho, setNtWho] = useState<string | null>(null)
+  const [ntOpen, setNtOpen] = useState(false)
+  const [cookieRaw, setCookieRaw] = useState('')
+
+  useEffect(() => {
+    window.api
+      .ntStatus()
+      .then((s) => setNtWho(s.loggedIn ? s.user ?? 'nettruyen.gg' : null))
+      .catch(() => setNtWho(null))
+  }, [])
+
+  /** Import every comic the account follows on nettruyen.gg (asks to log in if needed). */
+  const syncNettruyen = async (): Promise<void> => {
+    setNtBusy(true)
+    try {
+      let r = await window.api.ntSync()
+      if (r.needLogin) {
+        toast('Đăng nhập NetTruyen trong cửa sổ vừa mở, rồi đợi app tự import…')
+        const l = await window.api.ntLogin()
+        if (!l.ok) {
+          toast(l.error ?? 'Login cancelled', 'error')
+          return
+        }
+        const s = await window.api.ntStatus()
+        setNtWho(s.user ?? 'nettruyen.gg')
+        r = await window.api.ntSync()
+      }
+      if (!r.ok) {
+        toast(r.error ? 'NetTruyen error: ' + r.error : 'NetTruyen sync failed', 'error')
+        return
+      }
+      if (r.total === 0) {
+        toast('Tài khoản chưa theo dõi truyện nào trên NetTruyen', 'info')
+        return
+      }
+      toast(
+        `NetTruyen: +${r.added} mới · ${r.updated} đã có · ${r.total} đang theo dõi`,
+        r.added > 0 ? 'success' : 'info'
+      )
+      await onSynced()
+    } catch (e) {
+      toast('NetTruyen error: ' + e, 'error')
+    } finally {
+      setNtBusy(false)
+    }
+  }
+
+  const useCookie = async (): Promise<void> => {
+    if (!cookieRaw.trim()) return
+    setNtBusy(true)
+    try {
+      const r = await window.api.ntSetCookie(cookieRaw)
+      if (!r.ok) {
+        toast('Cookie không hợp lệ hoặc đã hết hạn (kiểm tra lại n_user / .ASPXAUTH)', 'error')
+        return
+      }
+      toast(`Đã lưu ${r.count} cookie — bấm "Sync followed comics"`, 'success')
+      setNtOpen(false)
+      setCookieRaw('')
+      const s = await window.api.ntStatus()
+      setNtWho(s.user ?? 'nettruyen.gg')
+    } finally {
+      setNtBusy(false)
+    }
+  }
 
   const importFromChap = async (): Promise<void> => {
     if (!chapUrl.trim()) return
@@ -114,6 +183,57 @@ export default function AddModal({
             ✕
           </button>
         </div>
+
+        <div className="field import-box">
+          <label>
+            🦊 NetTruyen — import mọi truyện bạn đang theo dõi
+            {ntWho ? ` · ${ntWho}` : ''}
+          </label>
+          <div className="inline">
+            <button className="btn primary" onClick={syncNettruyen} disabled={ntBusy}>
+              {ntBusy ? '…' : ntWho ? 'Sync followed comics' : 'Đăng nhập & sync'}
+            </button>
+            <button
+              className="btn ghost"
+              onClick={() => setNtOpen((v) => !v)}
+              title="Dán cookie nếu không muốn đăng nhập trong app"
+            >
+              {ntOpen ? 'Huỷ' : 'Dán cookie'}
+            </button>
+            {ntWho && (
+              <button
+                className="btn ghost"
+                onClick={async () => {
+                  await window.api.ntSignOut()
+                  setNtWho(null)
+                  toast('Đã đăng xuất NetTruyen', 'success')
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </div>
+          {ntOpen && (
+            <div style={{ marginTop: 8 }}>
+              <div className="inline">
+                <input
+                  value={cookieRaw}
+                  placeholder="cookie: n_user=…; .ASPXAUTH=…   (hoặc dán nguyên cURL)"
+                  onChange={(e) => setCookieRaw(e.target.value)}
+                />
+                <button className="btn" onClick={useCookie} disabled={ntBusy}>
+                  Lưu
+                </button>
+              </div>
+              <p className="hint" style={{ marginTop: 6 }}>
+                Edge → F12 → Network → request <code>ComicFollowed.aspx</code> → chuột phải → Copy →
+                Copy as cURL → dán vào đây.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="divider">— hoặc thêm từng truyện —</div>
 
         <div className="field import-box">
           <label>📋 Paste the chapter link you&apos;re on → auto-fetch title + cover + chapter</label>

@@ -125,6 +125,12 @@ export default function App(): JSX.Element {
     [reload]
   )
 
+  // bulk import (nettruyen sync): just reload — chapters/covers already came with the rows
+  const onSynced = useCallback(async () => {
+    setAdding(false)
+    await reload()
+  }, [reload])
+
   const doExport = async (): Promise<void> => {
     const r = await window.api.exportData()
     if (r.ok) toast(`Exported ${r.count} items`, 'success')
@@ -206,7 +212,7 @@ export default function App(): JSX.Element {
         <div className="empty small">No items match this filter.</div>
       )}
 
-      {adding && <AddModal onClose={() => setAdding(false)} onAdded={onAdded} />}
+      {adding && <AddModal onClose={() => setAdding(false)} onAdded={onAdded} onSynced={onSynced} />}
 
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
 

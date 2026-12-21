@@ -1,0 +1,406 @@
+import { BrowserWindow, session } from 'electron'
+import type { Session } from 'electron'
+import * as cheerio from 'cheerio'
+import * as db from './db'
+import { fetchImageNode } from './browser'
+import type { Item, NetTruyenSyncResult } from '../shared/types'
+
+const HOST = 'https://nettruyen.gg'
+const PARTITION = 'persist:nettruyen'
+const COOKIE_KEY = 'nt_cookie'
+const FOLLOWED_PATH = '/Secure/ComicFollowed.aspx'
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0'
+
+// matches "Chapter 123", "Chuong 100", "Chap 12.5", "Chương 3"
+const CHAP_RE = /(?:chapter|chuong|chương|chap|ch)[\s.:#-]*(\d{1,5}(?:[.,]\d{1,3})?)/i
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+const num = (v: unknown): number => {
+  if (v == null) return 0
+  const n = parseFloat(String(v).replace(',', '.'))
+  return Number.isFinite(n) ? n : 0
+}
+
+export function ntSession(): Session {
+  return session.fromPartition(PARTITION)
+}
+
+// ---------------------------------------------------------------------------
+// cookies
+// ---------------------------------------------------------------------------
+
+/** Parse a raw cookie header — plain `a=1; b=2` or a whole `Copy as cURL` blob. */
+export function parseCookiePairs(raw: string): [string, string][] {
+  let s = raw.trim()
+  const hit = s.match(/cookie:\s*([^'"\r\n]+)/i)
+  if (hit) s = hit[1]
+  s = s.replace(/^['"]|['"]$/g, '')
+  const out: [string, string][] = []
+  for (const part of s.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    const name = part.slice(0, idx).trim()
+    const value = part.slice(idx + 1).trim()
+    if (name) out.push([name, value])
+  }
+  return out
+}
+
+/** Store a manually pasted cookie header so later syncs work without a login window. */
+export async function saveCookieRaw(raw: string): Promise<number> {
+  const pairs = parseCookiePairs(raw)
+  if (!pairs.length) throw new Error('No cookies found in that string')
+  for (const [name, value] of pairs) {
+    await ntSession()
+      .cookies.set({ url: `${HOST}/`, name, value, path: '/', secure: true })
+      .catch(() => undefined)
+  }
+  db.setSetting(COOKIE_KEY, pairs.map(([n, v]) => `${n}=${v}`).join('; '))
+  return pairs.length
+}
+
+export function storedCookie(): string | null {
+  const v = db.getSetting(COOKIE_KEY)
+  return v && v.trim() ? v : null
+}
+
+export async function clearCookies(): Promise<void> {
+  const all = await ntSession()
+    .cookies.get({ url: `${HOST}/` })
+    .catch(() => [])
+  for (const c of all) await ntSession().cookies.remove(`${HOST}/`, c.name).catch(() => undefined)
+  db.setSetting(COOKIE_KEY, '')
+}
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+
+interface HttpResult {
+  status: number
+  body: string
+  location: string | null
+}
+
+async function httpGet(path: string, cookie: string | null): Promise<HttpResult> {
+  const headers: Record<string, string> = {
+    'User-Agent': UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+    Referer: `${HOST}/trang-chu`
+  }
+  if (cookie) headers['Cookie'] = cookie
+  const res = await fetch(`${HOST}${path}`, { headers, redirect: 'manual' })
+  return { status: res.status, body: await res.text(), location: res.headers.get('location') }
+}
+
+/** Cookie header built from the login window's cookie jar. */
+async function jarCookieHeader(): Promise<string> {
+  const cookies = await ntSession()
+    .cookies.get({ url: `${HOST}/` })
+    .catch(() => [])
+  return cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+}
+
+async function activeCookie(): Promise<string | null> {
+  return storedCookie() || (await jarCookieHeader()) || null
+}
+
+// ---------------------------------------------------------------------------
+// followed comics — server-rendered table on /Secure/ComicFollowed.aspx?page=N
+//   <tr class="unread">
+//     <td><a class="image" href="…/truyen-tranh/<slug>"><img data-original="thumb.jpg"></a></td>
+//     <td><a class="comic-name" href="…">Title</a></td>
+//     <td class="nowrap chapter"><a href="…/chuong-100">Chapter 100</a>  ← "Xem gần nhất"
+//     <td class="nowrap chapter"><a href="…/chapter-325">Chapter 325</a> ← "Chap mới nhất"
+// ---------------------------------------------------------------------------
+
+export interface FollowedComic {
+  title: string
+  url: string
+  cover: string | null
+  unread: boolean
+  current: number
+  currentUrl: string | null
+  latest: number
+  latestUrl: string | null
+}
+
+function chapterNum(text: string, href: string | null | undefined): number {
+  return num((text || '').match(CHAP_RE)?.[1]) || num((href || '').match(CHAP_RE)?.[1])
+}
+
+function parseFollowedPage(html: string): { comics: FollowedComic[]; totalPages: number } {
+  const $ = cheerio.load(html)
+  const comics: FollowedComic[] = []
+  $('.comics-followed tbody tr').each((_, el) => {
+    const tr = $(el)
+    const nameLink = tr.find('a.comic-name').first()
+    const title = nameLink.text().trim()
+    const url = nameLink.attr('href') || tr.find('a.image').attr('href') || ''
+    if (!title || !url) return
+    const img = tr.find('a.image img').first()
+    const cover = img.attr('data-original') || img.attr('src') || null
+    const cells = tr.find('td.nowrap.chapter')
+    const last = cells.eq(0).find('a').first()
+    const newest = cells.eq(1).find('a').first()
+    const current = chapterNum(last.text(), last.attr('href'))
+    const latest = chapterNum(newest.text(), newest.attr('href'))
+    comics.push({
+      title,
+      url,
+      cover: cover && cover !== '/assets/images/thumb-default.jpg' ? cover : null,
+      unread: tr.hasClass('unread'),
+      current,
+      currentUrl: last.attr('href') || null,
+      latest: Math.max(latest, current),
+      latestUrl: newest.attr('href') || null
+    })
+  })
+  const pageNums = [...html.matchAll(/ComicFollowed\.aspx\?page=(\d+)/g)].map((m) => parseInt(m[1], 10))
+  const totalPages = pageNums.length ? Math.max(...pageNums) : 1
+  return { comics, totalPages }
+}
+
+/** Throws `NOT_LOGGED_IN` when the session is not authenticated. */
+async function fetchFollowed(cookie: string): Promise<FollowedComic[]> {
+  const all: FollowedComic[] = []
+  let totalPages = 1
+  for (let page = 1; page <= totalPages && page <= 50; page++) {
+    const r = await httpGet(`${FOLLOWED_PATH}?page=${page}`, cookie)
+    if (r.status >= 300 && r.status < 400) throw new Error('NOT_LOGGED_IN')
+    if (r.status !== 200) throw new Error(`HTTP ${r.status} on followed page ${page}`)
+    const parsed = parseFollowedPage(r.body)
+    if (page === 1) {
+      if (!parsed.comics.length && !/comics-followed/.test(r.body)) throw new Error('NOT_LOGGED_IN')
+      totalPages = parsed.totalPages
+    }
+    if (!parsed.comics.length) break
+    all.push(...parsed.comics)
+  }
+  return all
+}
+
+// ---------------------------------------------------------------------------
+// login window
+// ---------------------------------------------------------------------------
+
+let loginWin: BrowserWindow | null = null
+
+async function verifyLogin(cookie: string): Promise<boolean> {
+  try {
+    const r = await httpGet(FOLLOWED_PATH, cookie)
+    return r.status === 200 && /comic-name|comics-followed/.test(r.body)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Open nettruyen.gg in a real (visible) window on a persistent partition, wait for the
+ * user to log in, then remember the resulting cookie header. Returns `{ok:false}` if the
+ * user closes the window first.
+ */
+export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolean; error?: string }> {
+  if (loginWin && !loginWin.isDestroyed()) {
+    loginWin.focus()
+    return { ok: false, error: 'Login window already open' }
+  }
+  const pre = await activeCookie()
+  if (pre && (await verifyLogin(pre))) return { ok: true }
+
+  const win = new BrowserWindow({
+    width: 1024,
+    height: 780,
+    title: 'Đăng nhập NetTruyen',
+    autoHideMenuBar: true,
+    backgroundColor: '#141414',
+    ...(parent && !parent.isDestroyed() ? { parent } : {}),
+    webPreferences: { session: ntSession(), sandbox: false, contextIsolation: true }
+  })
+  loginWin = win
+  win.webContents.setUserAgent(UA)
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  await win.loadURL(`${HOST}/Secure/Login.aspx`).catch(() => undefined)
+
+  const deadline = Date.now() + 5 * 60 * 1000
+  try {
+    while (Date.now() < deadline) {
+      if (win.isDestroyed()) return { ok: false, error: 'Login cancelled' }
+      const header = await jarCookieHeader()
+      if (header && (await verifyLogin(header))) {
+        db.setSetting(COOKIE_KEY, header)
+        return { ok: true }
+      }
+      await sleep(1500)
+    }
+    return { ok: false, error: 'Login timed out' }
+  } finally {
+    loginWin = null
+    if (!win.isDestroyed()) win.destroy()
+  }
+}
+
+export async function status(): Promise<{ loggedIn: boolean; user: string | null }> {
+  const cookie = await activeCookie()
+  if (!cookie) return { loggedIn: false, user: null }
+  const ok = await verifyLogin(cookie)
+  return { loggedIn: ok, user: ok ? userFromCookie(cookie) : null }
+}
+
+/** The `n_user` cookie is a Laravel-encrypted blob — we can't read the name out of it. */
+function userFromCookie(_cookie: string): string | null {
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// sync
+// ---------------------------------------------------------------------------
+
+const norm = (u: string | null): string => (u || '').trim().replace(/\/+$/, '').toLowerCase()
+const titleKey = (t: string): string => t.trim().toLowerCase().replace(/\s+/g, ' ')
+
+/** Thumbnails straight from the CDN, inlined as data: URLs so the app works offline. */
+async function downloadCovers(list: FollowedComic[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const queue = list.filter((c) => !!c.cover)
+  const CONCURRENCY = 6
+  let i = 0
+  const worker = async (): Promise<void> => {
+    while (i < queue.length) {
+      const c = queue[i++]
+      const data = await fetchImageNode(c.cover as string, `${HOST}/`).catch(() => null)
+      if (data) out.set(c.url, data)
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()))
+  return out
+}
+
+/**
+ * Pull every comic the logged-in account follows into the collection:
+ * title, cover, "xem gần nhất" (progress) and "chap mới nhất".
+ * Comics already tracked (same page URL, or same title) are left alone.
+ */
+export async function syncFollowed(): Promise<NetTruyenSyncResult> {
+  const empty: NetTruyenSyncResult = {
+    ok: false,
+    added: 0,
+    updated: 0,
+    skipped: 0,
+    total: 0,
+    skippedTitles: []
+  }
+  const cookie = await activeCookie()
+  if (!cookie) return { ...empty, needLogin: true }
+
+  invalidateFollowedCache()
+  let comics: FollowedComic[]
+  try {
+    comics = await fetchFollowed(cookie)
+  } catch (e) {
+    if (String(e).includes('NOT_LOGGED_IN')) return { ...empty, needLogin: true }
+    return { ...empty, error: String(e) }
+  }
+  if (!comics.length) return { ...empty, ok: true }
+
+  const existing = db.listItems()
+  const byUrl = new Map<string, Item>()
+  const byTitle = new Map<string, Item>()
+  for (const it of existing) {
+    if (it.source_url) byUrl.set(norm(it.source_url), it)
+    byTitle.set(titleKey(it.title), it)
+  }
+
+  // only download covers for comics that will actually be inserted
+  const fresh = comics.filter(
+    (c) => !byUrl.has(norm(c.url)) && !byTitle.has(titleKey(c.title))
+  )
+  const covers = await downloadCovers(fresh)
+
+  let added = 0
+  let updated = 0
+  let skipped = 0
+  const skippedTitles: string[] = []
+
+  for (const c of comics) {
+    const hit = byUrl.get(norm(c.url)) || byTitle.get(titleKey(c.title))
+    if (hit) {
+      // already tracked: only sync the chapter counter when it is the same page
+      if (norm(hit.source_url) === norm(c.url)) {
+        const patch: Partial<Item> = {}
+        if (c.latest > hit.latest) patch.latest = c.latest
+        if (!hit.cover_url && c.cover) patch.cover_url = covers.get(c.url) ?? c.cover
+        if (!hit.read_url && c.currentUrl) patch.read_url = c.currentUrl
+        if (Object.keys(patch).length) db.updateItem(hit.id, patch)
+        updated++
+      } else {
+        skipped++
+        skippedTitles.push(c.title)
+      }
+      continue
+    }
+    try {
+      db.addItem({
+        type: 'comic',
+        title: c.title,
+        cover_url: covers.get(c.url) ?? c.cover,
+        source_url: c.url,
+        read_url: c.currentUrl || c.latestUrl,
+        anilist_id: null,
+        adapter: 'nettruyen',
+        status: 'watching',
+        current: c.current,
+        latest: c.latest
+      })
+      byTitle.set(titleKey(c.title), { title: c.title } as Item)
+      added++
+    } catch (e) {
+      skipped++
+      skippedTitles.push(`${c.title} (${String(e).slice(0, 60)})`)
+    }
+  }
+
+  return { ok: true, added, updated, skipped, total: comics.length, skippedTitles }
+}
+
+/** Diagnostics: fetch + parse without touching the DB. */
+export async function previewFollowed(): Promise<FollowedComic[]> {
+  const cookie = await activeCookie()
+  if (!cookie) throw new Error('NOT_LOGGED_IN')
+  return fetchFollowed(cookie)
+}
+
+// ---------------------------------------------------------------------------
+// cheap "latest chapter" refresh for tracked nettruyen comics
+// ---------------------------------------------------------------------------
+
+let followedCache: { at: number; map: Map<string, FollowedComic> } | null = null
+
+/** Followed comics keyed by series URL. One fetch covers every tracked comic. */
+export async function followedMap(maxAgeMs = 90_000): Promise<Map<string, FollowedComic>> {
+  if (followedCache && Date.now() - followedCache.at < maxAgeMs) return followedCache.map
+  const cookie = await activeCookie()
+  if (!cookie) throw new Error('NOT_LOGGED_IN')
+  const comics = await fetchFollowed(cookie)
+  const map = new Map<string, FollowedComic>()
+  for (const c of comics) map.set(norm(c.url), c)
+  followedCache = { at: Date.now(), map }
+  return map
+}
+
+/**
+ * Latest chapter for one tracked comic, read from the account's followed list instead of
+ * scraping its page (106 followed comics = 6 requests all in, vs 106 page loads).
+ */
+export async function latestFor(sourceUrl: string): Promise<number> {
+  const map = await followedMap()
+  const hit = map.get(norm(sourceUrl))
+  if (!hit) throw new Error('not in followed list')
+  return hit.latest
+}
+
+export function invalidateFollowedCache(): void {
+  followedCache = null
+}

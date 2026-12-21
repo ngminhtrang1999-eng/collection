@@ -35,7 +35,12 @@ DB lưu tại `%APPDATA%/collection/collection.db`.
 - **Toast** thay popup. **Export/Import** JSON (kèm ảnh) để chuyển máy.
 
 ## Dùng
-1. **+ Thêm** → 2 cách:
+1. **+ Thêm** → 3 cách:
+   - **Đồng bộ NetTruyen** (nút `Đăng nhập & sync`): mở cửa sổ nettruyen.gg để đăng nhập
+     1 lần (session lưu lại), app tự lấy **toàn bộ truyện đang theo dõi** → thêm vào thư viện
+     kèm cover + chap mới nhất + link đọc. Lần sau chỉ cần bấm `Sync followed comics`.
+     Không muốn đăng nhập trong app? Bấm **Dán cookie**: Edge → F12 → Network → request
+     `ComicFollowed.aspx` → Copy as cURL → dán vào.
    - **Dán link chap đang đọc** (vd `novelfull.com/reverend-insanity/chapter-870-...html`) → bấm
      **Lấy info** → tự lấy tên + ảnh bìa + số chap hiện tại + trang series để quét chap mới.
    - Hoặc tìm tên trên **AniList** để lấy cover + tổng số chap.
@@ -57,6 +62,10 @@ DB lưu tại `%APPDATA%/collection/collection.db`.
 ### Nguồn hỗ trợ
 - **Adapter riêng**: novelfull (LN), truyenqq (comic) — `ADAPTERS` trong `src/main/scraper.ts`.
 - **MangaDex**: qua API (`src/main/mangadex.ts`) — chap URL là UUID nên cần API.
+- **NetTruyen account** (`src/main/nettruyen.ts`): import truyện theo dõi từ
+  `nettruyen.gg/Secure/ComicFollowed.aspx` qua endpoint JSON `Secure/GetAccountFollow.aspx`
+  (cần đăng nhập → dùng `persist:nettruyen` partition), kèm đọc luôn lịch sử đọc
+  (`/lich-su-truyen-tranh?t=3`) để lấy chap đang đọc dở.
 - **Generic** (site lạ): tự suy series URL = bỏ segment cuối, đọc `og:image`/`og:title`/`h1`,
   quét chap lớn nhất + pagination. Đa số site comic/LN VN (nettruyen, blogtruyen…) chạy được.
 
@@ -71,6 +80,7 @@ Thêm vào mảng `ADAPTERS`: khai `match` host, `seriesUrl`, selector `title` +
 ```
 src/
   main/      index.ts (window) · db.ts (SQLite) · ipc.ts · anilist.ts · scraper.ts
+             nettruyen.ts (sync truyện theo dõi từ account nettruyen.gg)
   preload/   index.ts (bridge window.api)
   renderer/  React UI: App, Card, Row, AddModal, DetailModal, styles.css
   shared/    types.ts (dùng chung main + renderer)

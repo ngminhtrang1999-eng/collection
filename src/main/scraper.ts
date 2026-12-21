@@ -3,6 +3,7 @@ import type { CheerioAPI } from 'cheerio'
 import type { Item, ImportResult, ItemType } from '../shared/types'
 import { fetchRendered, withPage, fetchImageDataUrl } from './browser'
 import { isMangaDex, importMangaDex, mangadexLatest } from './mangadex'
+import { latestFor } from './nettruyen'
 
 // Matches "Chapter 123", "Chương 1234", "Chap 12.5", "Ch.7", "Tập 9", "Episode 3", "Ep 12"
 const CHAP_RE =
@@ -126,6 +127,17 @@ export async function scrapeAniList(anilistId: number, isMovie: boolean): Promis
 export async function scrapeLatest(item: Item): Promise<number> {
   if (item.adapter === 'anilist' && item.anilist_id) {
     return scrapeAniList(item.anilist_id, item.type === 'movie')
+  }
+  // nettruyen: read the account's followed list (one fetch for all comics) instead of
+  // loading 100+ series pages
+  if (item.adapter === 'nettruyen' && item.source_url) {
+    try {
+      return await latestFor(item.source_url)
+    } catch (e) {
+      // session expired → don't fall back to (slow) page scraping for every comic
+      if (String(e).includes('NOT_LOGGED_IN')) throw e
+      /* unfollowed/unknown comic — fall back to scraping its page */
+    }
   }
   if (item.source_url && isMangaDex(new URL(item.source_url).host)) {
     const id = item.source_url.match(/title\/([0-9a-f-]{36})/i)?.[1]

@@ -22,6 +22,11 @@ const api: CollectionAPI = {
   importData: () => ipcRenderer.invoke('importData'),
   getSettings: () => ipcRenderer.invoke('getSettings'),
   setSettings: (patch) => ipcRenderer.invoke('setSettings', patch),
+  ntLogin: () => ipcRenderer.invoke('ntLogin'),
+  ntStatus: () => ipcRenderer.invoke('ntStatus'),
+  ntSetCookie: (raw) => ipcRenderer.invoke('ntSetCookie', raw),
+  ntSignOut: () => ipcRenderer.invoke('ntSignOut'),
+  ntSync: () => ipcRenderer.invoke('ntSync'),
   onItemsChanged: (cb) => {
     const handler = (_e: unknown, n: number): void => cb(n)
     ipcRenderer.on('items-changed', handler)
