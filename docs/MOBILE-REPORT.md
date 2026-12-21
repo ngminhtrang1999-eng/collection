@@ -9,8 +9,8 @@
 | M1 | Đạt | `6ca85e1ec567f52b42c1b8e43a7a6d62e0b1164c` | `testDebugUnitTest lintDebug assembleDebug` đạt |
 | M2 | Đạt | `486693b812109098b31c70f6a2ed1c9df237e909` | `testDebugUnitTest lintDebug assembleDebug` đạt |
 | M3 | Đạt | `57861ca9c4eeb7d1eb94854aa772a962088d88aa` | `testDebugUnitTest lintDebug assembleDebug` đạt |
-| M4 | Đạt | điền khi chốt tổng hợp cuối | `testDebugUnitTest lintDebug assembleRelease` đạt; APK release 1.801.698 byte ≤ 8 MB |
-| M5 | Chưa bắt đầu | — | — |
+| M4 | Đạt | `b35952d9f9db810db9d95585c87883bc331798b1` | `testDebugUnitTest lintDebug assembleRelease` đạt; APK release 1.801.698 byte ≤ 8 MB |
+| M5 | Đạt | `edb7d1a5adcba1ee8a4ceaa69a2953df610dfa0c` | Android `testDebugUnitTest lintDebug assembleRelease` đạt; PC `npm ci`, `typecheck`, `test`, `build` đạt; APK release 2.158.720 byte ≤ 8 MB |
 
 ## M1 — Khung app, dữ liệu, nhập file
 
@@ -129,7 +129,7 @@ BUILD SUCCESSFUL
 ### Đã làm
 
 - **Lịch kiểm tra:** một `OneTimeWorkRequest` duy nhất theo tên `collection_daily_check`, `ExistingWorkPolicy.REPLACE`, ràng buộc có mạng và pin không yếu. Mặc định hẹn 12:00 trưa kế tiếp theo múi giờ địa phương; nếu người dùng đổi giờ kiểm tra trong Cài đặt thì lần hẹn kế tiếp dùng đúng giờ/phút đã chọn. `CheckWorker` chạy xong — kể cả khi lỗi — luôn tự hẹn lượt kế, trả `Result.success()` nên WorkManager không retry ngầm. Có `TimeChangeReceiver` nội bộ chỉ nghe `TIME_SET`/`TIMEZONE_CHANGED` để tính lại lần hẹn. Không dùng `AlarmManager` chính xác, không tự giữ wakelock, không có foreground service.
-- **Mở app/kéo làm mới:** sau mỗi lần kiểm tra lưu mốc `lastBackgroundCheckAt`; khi Activity `ON_RESUME` hoặc danh sách tải xong, chỉ tự kiểm tra nếu chưa từng kiểm tra hoặc lần trước đã quá 30 phút. Kéo làm mới và nút **Kiểm tra chương mới** ở màn chính gọi cùng luồng `CheckCoordinator`. Mọi lối kiểm tra có chung hạn `withTimeout(60_000)`; không thử lại ngầm khi lỗi.
+- **Mở app/kéo làm mới:** sau mỗi lần kiểm tra lưu mốc `lastBackgroundCheckAt`; khi Activity `ON_RESUME` hoặc danh sách tải xong, chỉ tự kiểm tra nếu chưa từng kiểm tra hoặc lần trước đã quá 30 phút. Kéo làm mới và nút **Kiểm tra chương mới** ở màn chính gọi cùng luồng `CheckCoordinator`. Mọi lối kiểm tra có chung hạn `withTimeout(60_000)` và watchdog huỷ các lời gọi OkHttp đồng bộ đang chạy khi hết hạn; không thử lại ngầm khi lỗi.
 - **Kết quả thủ công:** khi đang kiểm tra hiện tiến độ `Đang kiểm tra x/y…`; xong hiện đúng dạng `3 truyện có chương mới` / `Không có chương mới` (có ghi chú thêm nếu thêm được truyện theo dõi mới). Khi không vào được NetTruyen, câu báo WARP xuất hiện kèm nút **Thử lại**; nút **Mở WARP** chỉ hiện khi máy đã cài gói `com.cloudflare.onedotonedotonedotone` (khai báo trong `<queries>`), bấm mới mở app WARP, Collection không tự bật WARP.
 - **Luật thông báo chương mới (thuần Kotlin):** chỉ xét trạng thái Đang xem/Dự định, `muted = 0`, chưa xoá và `latest > max(notified_latest, current)`. Tối đa 5 thông báo riêng, mỗi thông báo có tên truyện, dòng `Chương mới: 121 → 123 (bạn đang ở 120)`, nút **Đọc tiếp** mở thẳng trình đọc, bìa nhỏ giải mã tối đa 128×192. Quá 5 truyện có thêm thông báo tóm tắt nhóm **“Có chương mới ở 12 truyện”**, chạm tóm tắt mở bộ lọc Chương mới. Các thông báo nằm trong một nhóm; chỉ ghi `notified_latest` sau khi đăng nhóm thành công nên hai lượt liên tiếp không báo trùng.
 - **Nhắc kiểm tra:** kênh riêng `check_reminders` (“Nhắc kiểm tra”, mức mặc định, có thể tắt riêng trong cài đặt hệ thống) và kênh `new_chapters` (“Chương mới”, mức mặc định). Khi lượt kiểm tra không sạch, gửi đúng một thông báo nhắc mỗi ngày theo ngày địa phương: lỗi mạng dùng tiêu đề **“Chưa kiểm tra được chương mới”**, nội dung **“Bật WARP rồi bấm Kiểm tra”**, nút **Kiểm tra** mở app và kiểm tra ngay; hết đăng nhập dùng cùng kênh nhắc với “Cần đăng nhập lại NetTruyen”. Không gửi khi app đang foreground. Khi kiểm tra sạch, tự `cancel` thông báo nhắc; mốc đã nhắc trong ngày vẫn giữ để tổng cộng không quá 1 nhắc/ngày. Lỗi chung không phải mạng cũng có câu nhắc riêng, không bịa “không có chương mới”.
@@ -170,3 +170,118 @@ BUILD SUCCESSFUL
 - Mốc “Lần kiểm tra nền gần nhất” được cập nhật cho cả lượt kiểm tra thủ công/mở app (cùng một bộ đếm 30 phút), không chỉ Worker nền; nhãn giữ theo đề bài.
 - Ghi `notified_latest` cho mọi mục trong bản kế hoạch sau khi nhóm 5 thông báo + tóm tắt đã đăng thành công (không chỉ 5 mục đầu) để tóm tắt và lần chạy sau nhất quán, không nhắc lại các mục đã nằm trong tóm tắt.
 - Không gửi thông báo chương mới/nhắc khi app đang foreground; kết quả kiểm tra vẫn hiện trong app. Khi app foreground không đánh dấu đã báo (trừ khi chính thông báo được đăng thành công).
+
+## M5 — Đồng bộ trực tiếp PC ↔ điện thoại
+
+### Đã làm
+
+- **Hàm gộp thuần trước tiên, hai bản giống luật:** `src/main/sync-merge.ts` (TypeScript) và `core/sync/SyncItem.kt` + `SyncMerge` (Kotlin, không import Android). Có 22 ca trong `shared-tests/sync-vectors.json`, cả Node và Kotlin cùng đọc và cho cùng kết quả:
+  - `progress_rev` lớn hơn thắng cả cụm `current/read_url/current_label`; bằng rev thì `current` lớn hơn thắng; vẫn bằng thì `meta_at` mới hơn thắng; hoà cuối thì PC thắng. Người dùng sửa tay tiến độ (kể cả hạ chương) làm `progress_rev + 1` ở cả PC (`db.updateItem`) và Android (`setProgress`).
+  - `latest = max`; `title/status/note/muted/source_url/total` lấy bên `meta_at` mới hơn, bằng nhau thì PC thắng; `meta_at` không đổi khi quét hay khi ghi kết quả đồng bộ.
+  - Xoá thắng khi `deleted_at ≥ meta_at` bên kia (kể cả bằng đúng); nhỏ hơn thì mục sống lại và lấy bản đã sửa. Kiểm tra đủ thứ tự gộp/xoá, gộp lại lần nữa, đảo hai bên kèm đảo cờ PC, ghép `sync_id`, ghép theo URL chuẩn hoá rồi loại + tên chuẩn hoá và giữ `sync_id` chữ nhỏ hơn; ghép được 12 mục bị xoá và đếm đúng `new_deletions = 12`. `clockSkewTooLarge` dừng khi lệch quá 5 phút, đúng 300.000 ms vẫn cho phép.
+  - `SyncMerge` trả thêm `localMatches` để mỗi bên áp kết quả vào đúng dòng cũ, giữ bìa/notified_latest/lỗi nguồn cục bộ; cờ PC không phải trường được đồng bộ.
+- **PC — lược đồ và an toàn dữ liệu (`src/main/db.ts`, `types.ts`):**
+  - Thêm cột `sync_id`, `progress_rev` mặc định 0, `meta_at`, `deleted_at`; dùng `ALTER TABLE` cho DB cũ, cấp UUID mới và `meta_at = updated_at` cho dòng cũ mà không đổi `updated_at`. Có unique index `sync_id`.
+  - Xoá mềm giữ dấu vết 180 ngày (`removeItem`), dọn vật lý quá hạn khi mở DB; `listItems/getItem` lọc tombstone nên giao diện, quét, xuất, thông báo đều không thấy. `listSyncItems` riêng cho đồng bộ mới thấy tombstone. Đồng bộ danh sách theo dõi NetTruyen bỏ qua tombstone, nhập JSON cũng chống trùng với tombstone để mục xoá không bị thêm lại.
+  - `applySyncMerge` ghi toàn bộ trong một transaction, giữ bìa/cờ thông báo/lỗi nguồn của dòng cũ; mục mới từ điện thoại nhận `notified_latest=latest`. Lỗi transaction thì rollback.
+- **PC — server TCP và dịch vụ (`sync-protocol.ts`, `sync-server.ts`, `sync-service.ts`, SettingsModal):**
+  - `net` server nghe cổng 47811, mặc định tắt. Bật/tắt trong Cài đặt → **Đồng bộ điện thoại**; tắt thì `stop()` đóng cổng ngay. Khoá ngẫu nhiên 32 byte lưu qua `safeStorage`; nếu `safeStorage` không mã hoá được thì từ chối bật, không ghi khoá dạng rõ. **Huỷ ghép đôi** sinh khoá mới, dừng/khởi động lại server và đóng kết nối cũ nên khoá cũ mất hiệu lực.
+  - Mã QR tạo bằng gói `qrcode` (data URL) và mã chữ cùng nội dung JSON `{v:1, hosts:[IPv4...], port:47811, key:<base64url 32 byte>}`; hiện trong Cài đặt PC.
+  - Giao thức đúng khung: 4 byte độ dài big-endian + nonce 12 byte ngẫu nhiên + AES-256-GCM(JSON); PC gửi trước 16 byte thử thách thô; mọi khung hai chiều mang `challenge`, `direction`, `seq`. Server kiểm tra thử thách/chiều/số thứ tự tăng dần, sai thì đóng. Tối đa khung 8 MiB (kiểm tra độ dài header trước khi đọc thân), hạn socket 10 giây, tối đa 2 kết nối cùng lúc, sai khoá 5 lần khoá 1 phút. Khi PC đang quét, server gửi khung `waiting` mỗi ~3,5 giây và chờ quét xong mới gộp.
+  - Gộp hai pha `preview → commit`: preview không ghi DB, không sao lưu; commit kiểm tra lại, sao lưu rồi mới gọi transaction. Nếu `new_deletions > 10`, server trả `confirm_required` và giữ nguyên dữ liệu tới khi điện thoại xác nhận. Có sao lưu JSON đầy đủ dòng (kể cả tombstone và bìa) vào `userData/sync-backups/` trước mỗi lần gộp. Đọc dữ liệu nhận vào qua `sanitizeSyncItems` (UUID, loại/title, URL http/https, số hữu hạn, trạng thái, thời gian, bỏ trường lạ). Lệch đồng hồ quá 5 phút trả `clock_skew` và không gộp.
+  - Bìa: điện thoại xin từng ảnh theo `sync_id` sau khi gộp; PC chỉ trả bìa nội bộ đang có, `nativeImage` thu cạnh dài ≤ 480 px, JPEG base64; không có thì trả `null`, điện thoại tự tải từ nguồn.
+  - `registerIpc`/preload/`SettingsModal` thêm trạng thái, bật/tắt, huỷ ghép đôi, QR và mã chữ; khởi động server nếu setting đã bật; tắt server khi thoát.
+- **Android — ghép đôi, giao thức, áp dụng:**
+  - `PairingCodec` chỉ nhận `v=1`, IPv4 hợp lệ, cổng 1..65535, khoá base64url đúng 32 byte; mã ghép đôi lưu trong `SecretStore` (khùng mã hoá Keystore AES-GCM). Màn Cài đặt có **Quét mã QR ghép đôi** dùng Google Code Scanner (Play Services) và **Nhập mã chữ ghép đôi**, nút **Xoá ghép đôi trên điện thoại**, nút **Đồng bộ ngay**, dòng **“Đồng bộ lần cuối: …”** và thông báo lỗi ghép đôi.
+  - `SyncCrypto`/`SyncSession`/`SyncTcpConnector`: AES-256-GCM tương thích từng byte với Node (có vector khung cố định dùng chung), kiểm tra envelope, tối đa 8 MB, đọc/ghi timeout 10 giây; thử lần lượt các IPv4, tổng ngân sách bắt tay ≤ 3 giây nên PC tắt thì `Skipped` lặng lẽ. Xử lý khung `waiting`, `preview`, `confirm_required`, `sync_done`, `cover`, lỗi `locked`/`clock_skew`.
+  - `SyncManager` là bên gọi duy nhất: chỉ chạy khi mở app (tối đa 1 lần/5 phút qua `lastSyncCheckAt`), bấm Đồng bộ ngay, hoặc rời màn đọc (`syncAfterReader`). Không có WorkManager/sync nền. PC tắt: cập nhật mốc thử, không đổi “lần cuối”, không báo toast. Lỗi khoá/ghép đôi/lệch đồng hồ/mất kết nối được báo tiếng Việt.
+  - Trước khi ghi, điện thoại tự ghi bản sao lưu các trường đồng bộ kể cả tombstone vào `filesDir/sync-backups/`; ghi toàn bộ kết quả gộp trong một transaction Room, giữ `coverUrl/notifiedLatest/lỗi nguồn` của dòng cũ, mục mới đặt `notifiedLatest=latest`, xoá vật lý tombstone quá 180 ngày khi khởi động. Nếu một trong hai phía sẽ mất >10 mục, app đóng kết nối preview, hỏi **“Xoá hơn 10 mục khi đồng bộ?”** với nút **Huỷ** / **Vẫn đồng bộ**; huỷ thì không gộp. Sau khi gộp, app xin bìa cho các mục thiếu và lưu tệp bìa nội bộ.
+  - `SavedState`/Android tiếp tục giữ tiến độ đọc; khi rời trình đọc có gọi đồng bộ; cài đặt hiển thị lỗi đồng bộ gần nhất nếu có.
+- **Kiểm thử M5:**
+  - Android thêm 5 unit test (tổng **58**): `SyncMergeVectorsTest` (2 test JUnit, một test chạy đủ 22 vector chung, kiểm tra cả đảo bên và gộp lại; một test ngưỡng 5 phút), `SyncProtocolTest` (3 test: vector mã hoá cố định Node↔Kotlin, sửa khung/sai khoá/sai thứ tự/sai thử thách/sai chiều, ghép đôi hợp lệ/không hợp lệ, sanitize dữ liệu nhận). Các test M1–M4 cũ vẫn giữ nguyên và đều đạt.
+  - PC thêm 32 test, tổng **101 test đều đạt**: 23 test đọc 22 vector chung + lệch đồng hồ; 1 test vector giao thức cố định; 8 test tích hợp nối **server PC thật `SyncTcpServer`** với client Node qua `127.0.0.1` (preview/commit, sao lưu, gộp hai chiều, bìa, gộp lại không trùng; sửa khung, sai thử thách, phát lại khung, header >8 MB; sai khoá 5 lần khoá 60 giây rồi mở lại; đổi khoá đóng kết nối cũ; lệch giờ; xác nhận >10 mục xoá; mất kết nối trước commit và lỗi transaction; tối đa 2 kết nối; PC đang quét thì chờ).
+
+### Lệnh đã chạy và kết quả thật
+
+Trong `android/` với các biến môi trường đã nêu ở M1:
+
+```text
+.\gradlew.bat --no-daemon testDebugUnitTest lintDebug assembleRelease
+BUILD SUCCESSFUL
+```
+
+- Android: **58 test, 0 lỗi, 0 bỏ qua**; lint **12 cảnh báo, 0 lỗi** (8 gợi ý phiên bản thư viện, 4 `ApplySharedPref` có chủ ý ghi bí mật đồng bộ). Bản release sau cùng vẫn R8 + shrinkResources.
+- Các lần chạy M5: lần đầu Gradle lỗi biên dịch `GmsBarcodeScanning.getClient(options)` vì API yêu cầu `context`; sửa thành `getClient(context, options)`, chạy lại đạt. Trong lúc phát triển test mới có lỗi ở helper/test (idempotence gọi sai cờ PC, `SocketReader` trả thiếu header, thứ tự số của client thử nghiệm, fixture đồng hồ) và một lỗi thật ở số thứ tự khung đầu/của server; đã sửa và chạy lại toàn bộ. Không bỏ hay nới test cũ.
+
+Ở gốc repo:
+
+```text
+npm ci                  -> exit 0
+npm run typecheck       -> exit 0
+npm test                -> exit 0; tests 101, pass 101, fail 0, skipped 0
+npm run build           -> exit 0
+```
+
+- `npm ci` cài đúng lockfile (đã thêm `qrcode` vào dependencies và `@types/qrcode` vào devDependencies; không thêm gói runtime nào khác ngoài danh sách được phép).
+- `npm test` gồm toàn bộ test PC cũ cộng test M5; test dùng cookie giả `session=test-only`, khoá giả 32 byte, HTML/đích giả và loopback, không gọi mạng ngoài/không chạm dữ liệu thật.
+- `npm run build` sinh `out/main/index.js`, `out/preload/index.js`, `out/renderer/` thành công. Không chạy app PC đã cài, không mở `%APPDATA%\collection` hay thư mục backup thật.
+- **APK release cuối cùng:** `android/app/build/outputs/apk/release/app-release.apk`, **2.158.720 byte** (khoảng 2,06 MiB), **≤ 8 MB**. `apksigner verify --verbose --print-certs` trả mã 0, chữ ký APK Signature Scheme v2 hợp lệ, chứng thư **Android Debug** (`C=US, O=Android, CN=Android Debug`, SHA-256 `5fa4e6ba90c65daccb4ad078e41f7fba7e652a5c0f78fffcbfde615e44608000`), là bản release tạm ký bằng khoá debug theo đề bài.
+
+### Những gì chưa kiểm tra được
+
+- **Chỉ kiểm tra được trên điện thoại thật:** cài APK, quét QR bằng Google Code Scanner/Play Services, nhập mã chữ bằng bàn phím, lưu khoá Keystore thật và mở lại sau khi khởi động, giao diện Cài đặt/đồng bộ, xử lý vòng đời Activity/rotation khi hộp thoại xác nhận >10 mục đang mở, hiển thị bàn phím/tiếng Việt/cỡ chữ, quyền thông báo, kênh thông báo, thông báo thử, WorkManager/Doze/pin và các Activity Xiaomi/HyperOS.
+- **Chưa chạy toàn bộ app Electron đã build** (theo luật “Không chạy app PC đã cài”): chưa kiểm tra thực tế `safeStorage` trên máy, cổng 47811 có bị firewall/tường lửa chặn không, QR hiển thị trong SettingsModal, `nativeImage` thu bìa, backup vào `userData/sync-backups`, việc DB SQLite thật nhận ALTER TABLE/dữ liệu cũ và transaction `applySyncMerge` trên dữ liệu thật. Các phần này đã `typecheck`/build nhưng chưa chạy runtime Electron trong phiên này.
+- **Android client chưa được chạy end-to-end với server Node trên thiết bị/emulator:** test tích hợp bắt buộc dùng **client Node** nối server PC thật qua loopback; phần Kotlin mới được test vector mật mã/ghép đôi/sanitizer và biên dịch. Chưa kiểm tra đồng bộ qua Wi‑Fi thật giữa Redmi 14C và PC, hai mạng NAT khác nhau, WARP bật trên điện thoại ảnh hưởng kết nối LAN, ba kết nối đồng thời từ app, thời lượng gửi 106 bìa, mất Wi‑Fi giữa lúc ghi Room, hay đồng bộ khi pin yếu/Doze.
+- **Chưa kiểm tra thực tế Room migration/transaction mới, giới hạn 180 ngày tombstone, giới hạn cache 50 MB, ảnh bìa giải mã thực tế, WebView thật/NetTruyen thật.** Không có dữ liệu thật nào được mở; mọi ca dữ liệu đều là fixture giả.
+
+### Chỗ khác đề bài và lý do
+
+- Dùng giao thức hai pha `preview` rồi `commit` thay vì gộp một chuyến để có thể hỏi người dùng trước khi xoá >10 mục ở **cả hai bên** mà chưa bên nào ghi DB; commit vẫn là một transaction. PC sao lưu trước **mỗi lần commit** (chặt hơn “trước lần gộp đầu tiên”).
+- Ngoài các trường bắt buộc, hai bản thống nhất gửi/ghép `type`, `adapter`, `anilist_id`, `created_at`, `updated_at`: `type/adapter/anilist_id` đi cùng bên thắng metadata; `created_at` lấy nhỏ hơn, `updated_at` lấy lớn hơn để kết quả xác định và bất biến. Đây là phần bổ sung cho các trường đề bài không nêu, không gồm bìa/`notified_latest`/lỗi/cookie/cài đặt.
+- Server PC gửi khung mã hoá `waiting` trong lúc chờ quét để giữ đúng hạn 10 giây mỗi khung; nếu không, điện thoại sẽ coi PC treo. Điện thoại đóng kết nối khi chờ người xác nhận rồi mở kết nối mới với xác nhận, tránh để server timeout 10 giây.
+- Bản sao lưu đồng bộ của điện thoại là JSON các trường đồng bộ (đủ cả tombstone), không có khoá/cookie/cài đặt; bản PC là JSON đầy đủ dòng. Bìa vật lý không bị xoá bởi đồng bộ. Cách này gọn, không chứa bí mật, đủ khôi phục trạng thái đồng bộ.
+- PC chỉ gửi bìa nội bộ đang có (cover://) cho điện thoại; bìa chỉ có URL mạng thì điện thoại tự tải từ nguồn theo đúng câu “điện thoại tải từ nguồn”. Bìa PC trả về luôn mã JPEG cạnh dài ≤480 px (không giữ alpha), đủ cho bìa nhỏ.
+- Thêm `allowImportingTsExtensions: true` trong `tsconfig.json` để Node chạy trực tiếp test TypeScript bằng cú pháp `.ts`; `electron-vite build` và `tsc --noEmit` đều đạt. Không thêm thư viện runtime ngoài `qrcode` (đề bài cho phép) và Google Code Scanner (đề bài cho phép ở M5); `@types/qrcode` chỉ là kiểu lúc phát triển.
+- Android dùng `SyncTcpConnector` thử các IPv4 tuần tự với tổng ngân sách 3 giây và kết nối mỗi địa chỉ tối đa ~650 ms; PC tắt thì trả `Skipped` trong ≤3 giây. Nếu TCP kết nối được nhưng bắt tay sai/không phản hồi thì báo lỗi thay vì im lặng, để phân biệt PC tắt với sai khoá/khoá bị huỷ.
+
+## Tổng hợp cuối
+
+### Mốc và commit trên nhánh `feat/android`
+
+| Mốc | Kết quả | Commit | Nội dung chính |
+| --- | --- | --- | --- |
+| M1 | Đạt | `6ca85e1ec567f52b42c1b8e43a7a6d62e0b1164c` | Khung app, Room, nhập/xuất JSON, 10 test |
+| M2 | Đạt | `486693b812109098b31c70f6a2ed1c9df237e909` | Giao diện, lọc/sắp xếp/tìm kiếm không dấu, 16 test |
+| M3 | Đạt | `57861ca9c4eeb7d1eb94854aa772a962088d88aa` | Nguồn truyện, đăng nhập mã hoá, trình đọc, 41 test |
+| M4 | Đạt | `b35952d9f9db810db9d95585c87883bc331798b1` | WorkManager 12:00, thông báo/nhắc, Xiaomi, release ≤8 MB, 53 test |
+| M5 | Đạt | `edb7d1a5adcba1ee8a4ceaa69a2953df610dfa0c` | Gộp chung + vector, TCP 47811, QR, đồng bộ hai chiều, Android 58 test / PC 101 test |
+
+- Nhánh làm việc: `feat/android`. Không push, không merge vào `main`, không đổi sang nhánh khác. Không sửa gì ngoài `C:\Users\trang\collection-mobile`.
+- Commit cuối này chỉ cập nhật báo cáo tổng hợp (không phải commit mốc mới, không đổi mã nguồn).
+
+### APK, kiểm thử, lint
+
+- **APK release cuối:** [android/app/build/outputs/apk/release/app-release.apk](C:/Users/trang/collection-mobile/android/app/build/outputs/apk/release/app-release.apk) — **2.158.720 byte** (2,06 MiB), **≤ 8 MB**. Bản release bật R8 + `shrinkResources`, ký tạm bằng khoá debug (`CN=Android Debug`, APK Signature Scheme v2 hợp lệ, `apksigner` mã 0). Đây không phải khoá phát hành thật; không có tệp `.jks` nào được tạo hay commit.
+- **Unit test Android:** **58 test JUnit, 0 lỗi, 0 bỏ qua** (`testDebugUnitTest`), gồm toàn bộ test M1–M5.
+- **Test PC:** **101 test Node, 0 lỗi, 0 bỏ qua** (`npm test`), gồm toàn bộ test cũ và test M5.
+- **Vector chung:** 22 ca trong `shared-tests/sync-vectors.json` được cả Node và Kotlin chạy và cho kết quả giống nhau; thêm một vector khung AES-GCM cố định `shared-tests/sync-protocol-vector.json` được cả hai giải mã/so từng byte.
+- **Lint Android:** 12 cảnh báo, 0 lỗi (8 gợi ý phiên bản thư viện mới hơn, 4 `ApplySharedPref` có chủ ý `commit()` đồng bộ khi ghi kho bí mật). Không có test nào bị xoá, bỏ qua hay nới lỏng.
+
+### Quyền cuối trong manifest release và lý do
+
+| Quyền | Lý do |
+| --- | --- |
+| `android.permission.INTERNET` | Tải danh sách/trang truyện, tìm chương sau, tải ảnh bìa từ nguồn; đồng bộ TCP nội bộ cũng dùng socket. |
+| `android.permission.POST_NOTIFICATIONS` | Chỉ xin trên Android 13+ sau hộp thoại giải thích; báo chương mới và nhắc kiểm tra. |
+| `android.permission.WAKE_LOCK` | Do WorkManager dùng nội bộ, giữ ngắn hạn trong lúc thực thi công việc kiểm tra; Collection không tự gọi API wakelock. |
+| `android.permission.ACCESS_NETWORK_STATE` | Ràng buộc “có mạng” của WorkManager. |
+| `android.permission.RECEIVE_BOOT_COMPLETED` | Chỉ để receiver `RescheduleReceiver` của chính WorkManager khôi phục lịch sau khi khởi động máy; không có receiver khởi động nào của Collection. |
+| `com.collection.tracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | Quyền chữ ký nội bộ của AndroidX bảo vệ receiver động không xuất ra ngoài. |
+
+- Manifest cuối **không còn** `FOREGROUND_SERVICE`/`SystemForegroundService`; app không tự giữ foreground service, không dùng `AlarmManager` chính xác, không polling và không có WorkManager đồng bộ PC–điện thoại. Các service còn lại trong manifest là của WorkManager (SystemAlarmService/SystemJobService), Room (MultiInstanceInvalidationService) và thư viện Google Code Scanner/transport; không phải foreground service của Collection.
+
+### Những gì chỉ kiểm tra được trên điện thoại thật/PC thật
+
+- **Trên điện thoại:** cài APK và mở lần đầu; cấp quyền thông báo qua hộp thoại giải thích; quét QR bằng Google Code Scanner (Play Services), nhập mã chữ, lưu/đọc khoá Keystore; WebView đăng nhập NetTruyen thật (không lưu mật khẩu), WARP, cuộn/ẩn thanh, nhớ vị trí đọc, chặn quảng cáo/popup/chứng chỉ; thông báo nhóm, ảnh bìa nhỏ, nút Đọc tiếp/Kiểm tra, bộ lọc Chương mới; WorkManager lúc 12:00/đổi giờ/múi giờ, Doze/pin, các Activity Xiaomi/HyperOS; đồng bộ Wi‑Fi thật với PC, kéo dài hơn 3 giây khi PC tắt, mở app/rời màn đọc, xác nhận >10 mục xoá, mất mạng giữa lúc ghi Room.
+- **Trên PC thật:** chạy bản Electron đã build để kiểm tra `safeStorage` thực, cổng 47811/firewall, QR hiển thị, `nativeImage` thu bìa ≤480 px, backup vào `userData/sync-backups`, migration `ALTER TABLE` và transaction trên bản sao DB giả; kiểm tra UI Cài đặt. Phiên này **không chạy app PC đã cài** theo luật, chỉ chạy `tsc`, test Node (server TCP thật + client Node qua `127.0.0.1` với store trong bộ nhớ) và `electron-vite build`.
+- Không có dữ liệu thật nào ở `%APPDATA%\collection` hay thư mục backup thật được mở/đọc/sửa; không gọi NetTruyen hay trang truyện thật trong test; không cài/đổi cài đặt trên điện thoại; không ghi cookie thật/khoá ghép đôi thật ra log, báo cáo hay commit.

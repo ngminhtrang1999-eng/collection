@@ -66,6 +66,16 @@ class SettingsStore(context: Context) {
         _settings.value = read()
     }
 
+    /** Ghi một lần thử đồng bộ: luôn cập nhật mốc thử, chỉ đổi "lần cuối" khi thành công. */
+    @Synchronized
+    fun updateSyncAttempt(attemptAt: Long, successAt: Long?, message: String?) {
+        val edit = prefs.edit().putLong(KEY_LAST_SYNC_CHECK, attemptAt)
+        if (successAt != null) edit.putLong(KEY_LAST_SYNC_AT, successAt)
+        if (message == null) edit.remove(KEY_LAST_SYNC_MESSAGE) else edit.putString(KEY_LAST_SYNC_MESSAGE, message)
+        edit.apply()
+        _settings.value = read()
+    }
+
     private fun read(): AppSettings {
         val all = prefs.all
         return AppSettings(

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -42,6 +43,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.collection.tracker.core.model.CollectionItem
 import com.collection.tracker.core.notify.ReminderPolicy
+import com.collection.tracker.core.sync.PairingFormatException
+import com.collection.tracker.data.SyncAttemptOutcome
+import com.collection.tracker.data.SyncManager
 import com.collection.tracker.notifications.NotificationPublisher
 import com.collection.tracker.ui.DetailSheet
 import com.collection.tracker.ui.LoginScreen
@@ -57,6 +61,7 @@ import com.collection.tracker.ui.theme.CollectionTheme
 import com.collection.tracker.work.CheckCoordinator
 import com.collection.tracker.work.CheckScheduler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,6 +134,12 @@ private fun CollectionRoot(
     var scanStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var lastScanFailed by rememberSaveable { mutableStateOf(false) }
     var readerOpening by remember { mutableStateOf(false) }
+    var paired by remember { mutableStateOf(false) }
+    var syncRunning by remember { mutableStateOf(false) }
+    var syncAfterReader by remember { mutableStateOf(false) }
+    var syncConfirmRequest by remember {
+        mutableStateOf<Pair<Int, CompletableDeferred<Boolean>>?>(null)
+    }
     var showNotificationRationale by rememberSaveable { mutableStateOf(false) }
     var hasNotificationPermission by remember {
         mutableStateOf(
@@ -155,6 +166,7 @@ private fun CollectionRoot(
         readerId = null
         readerUrl = null
         destinationName = Destination.MAIN.name
+        syncAfterReader = true
     }
 
     LaunchedEffect(message) {
@@ -166,6 +178,7 @@ private fun CollectionRoot(
         if (destination == Destination.SETTINGS) {
             cacheBytes = withContext(Dispatchers.IO) { app.cacheManager.sizeBytes() }
             loggedInNetTruyen = withContext(Dispatchers.IO) { app.secrets.loadNettruyenCookie() != null }
+            paired = withContext(Dispatchers.IO) { app.pairingStore.isPaired() }
         }
     }
     LaunchedEffect(readerId, items) {
@@ -210,7 +223,7 @@ private fun CollectionRoot(
     }
 
     fun runScan() {
-        if (scanRunning) return
+        if (scanRunning || syncRunning) return
         scanRunning = true
         scanStatus = "Đang kiểm tra…"
         scope.launch {
@@ -250,7 +263,7 @@ private fun CollectionRoot(
     }
 
     fun maybeAutoCheck() {
-        if (scanRunning) return
+        if (scanRunning || syncRunning) return
         val last = app.settings.settings.value.lastBackgroundCheckAt
         if (ReminderPolicy.shouldCheckOnOpen(last, System.currentTimeMillis())) runScan()
     }
@@ -274,20 +287,84 @@ private fun CollectionRoot(
         }
     }
 
+    suspend fun askSyncConfirm(count: Int): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main) { syncConfirmRequest = count to deferred }
+        return deferred.await()
+    }
+
+    fun triggerSync(manual: Boolean, auto: Boolean = false) {
+        if (syncRunning || scanRunning) {
+            if (manual) message = "Đang có thao tác khác. Hãy thử đồng bộ lại sau."
+            return
+        }
+        if (!app.pairingStore.isPaired()) {
+            paired = false
+            if (manual) message = "Chưa ghép đôi. Hãy quét mã QR trên máy tính hoặc nhập mã chữ."
+            return
+        }
+        syncRunning = true
+        scope.launch {
+            try {
+                val outcome = if (auto) {
+                    SyncManager.maybeAutoSync(context) { count -> askSyncConfirm(count) }
+                } else {
+                    SyncManager.syncNow(context) { count -> askSyncConfirm(count) }
+                }
+                when (outcome) {
+                    null -> Unit
+                    is SyncAttemptOutcome.Success -> {
+                        paired = true
+                        if (manual) message = "Đã đồng bộ với máy tính"
+                    }
+                    SyncAttemptOutcome.Skipped -> Unit
+                    SyncAttemptOutcome.Declined -> Unit
+                    is SyncAttemptOutcome.Failure -> {
+                        paired = app.pairingStore.isPaired()
+                        message = outcome.message
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (manual) message = "Không đồng bộ được với máy tính"
+            } finally {
+                syncRunning = false
+            }
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationPermission = Build.VERSION.SDK_INT < 33 ||
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                paired = app.pairingStore.isPaired()
                 maybeAutoCheck()
+                triggerSync(manual = false, auto = true)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(items) {
-        if (items != null) maybeAutoCheck()
+        if (items != null) {
+            maybeAutoCheck()
+            triggerSync(manual = false, auto = true)
+        }
+    }
+    LaunchedEffect(scanRunning) {
+        if (!scanRunning && items != null) triggerSync(manual = false, auto = true)
+    }
+    LaunchedEffect(syncRunning) {
+        if (!syncRunning && items != null) maybeAutoCheck()
+    }
+    LaunchedEffect(syncAfterReader) {
+        if (syncAfterReader) {
+            syncAfterReader = false
+            triggerSync(manual = false, auto = false)
+        }
     }
     LaunchedEffect(navigationRequest, items) {
         val request = navigationRequest ?: return@LaunchedEffect
@@ -363,7 +440,24 @@ private fun CollectionRoot(
                     }
                 },
                 onXiaomiGuide = { destinationName = Destination.XIAOMI.name },
-                onSync = { message = "Đồng bộ trực tiếp sẽ có ở mốc M5." }
+                paired = paired,
+                syncRunning = syncRunning,
+                onSync = { triggerSync(manual = true) },
+                onPairingRaw = { raw ->
+                    try {
+                        app.pairingStore.save(raw)
+                        paired = true
+                        message = "Đã ghép đôi với máy tính"
+                    } catch (e: PairingFormatException) {
+                        message = e.message ?: "Mã ghép đôi không hợp lệ"
+                    }
+                },
+                onUnpair = {
+                    app.pairingStore.clear()
+                    paired = false
+                    message = "Đã xoá ghép đôi trên điện thoại"
+                },
+                onMessage = { message = it }
             )
 
             Destination.LOGIN -> LoginScreen(
@@ -468,6 +562,41 @@ private fun CollectionRoot(
                     onClick = { showNotificationRationale = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Để sau") }
+            }
+        )
+    }
+
+    val confirmRequest = syncConfirmRequest
+    if (confirmRequest != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!confirmRequest.second.isCompleted) confirmRequest.second.complete(false)
+                syncConfirmRequest = null
+            },
+            title = { Text("Xoá hơn 10 mục khi đồng bộ?") },
+            text = {
+                Text(
+                    "Lần gộp này sẽ xoá ${confirmRequest.first} mục trên một thiết bị. " +
+                        "Hãy kiểm tra kỹ trước khi tiếp tục. Bạn có thể huỷ để giữ nguyên dữ liệu cả hai bên."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (!confirmRequest.second.isCompleted) confirmRequest.second.complete(true)
+                        syncConfirmRequest = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Vẫn đồng bộ", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (!confirmRequest.second.isCompleted) confirmRequest.second.complete(false)
+                        syncConfirmRequest = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Huỷ") }
             }
         )
     }

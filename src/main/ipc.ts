@@ -17,6 +17,7 @@ import {
   emitBadgeChanged
 } from './scheduler'
 import type { Item, NewItem, ItemType, Settings } from '../shared/types'
+import { cancelSyncPairing, getSyncStatus, setSyncEnabled } from './sync-service'
 
 const EXPORT_FIELDS: (keyof Item)[] = [
   'type',
@@ -149,7 +150,8 @@ export function registerIpc(applyAutostart: AutostartFn): void {
     } catch (err) {
       return { ok: false, added: 0, skipped: 0, invalid: 0, error: message(err) }
     }
-    const seen = new Set(db.listItems().map(dedupeKey))
+    // Dấu vết xoá cũng chặn nhập lại trùng; mục đã xoá vẫn không hiện ở đâu.
+    const seen = new Set(db.listSyncItems().map(dedupeKey))
     const fresh: NewItem[] = []
     let skipped = 0
     for (const it of incoming) {
@@ -221,4 +223,8 @@ export function registerIpc(applyAutostart: AutostartFn): void {
     emitItemsChanged(0)
     return res
   })
+
+  ipcMain.handle('syncStatus', () => getSyncStatus())
+  ipcMain.handle('syncSetEnabled', (_e, enabled: boolean) => setSyncEnabled(Boolean(enabled)))
+  ipcMain.handle('syncCancelPairing', () => cancelSyncPairing())
 }

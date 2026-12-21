@@ -27,6 +27,9 @@ const api: CollectionAPI = {
   ntSetCookie: (raw) => ipcRenderer.invoke('ntSetCookie', raw),
   ntSignOut: () => ipcRenderer.invoke('ntSignOut'),
   ntSync: () => ipcRenderer.invoke('ntSync'),
+  syncStatus: () => ipcRenderer.invoke('syncStatus'),
+  syncSetEnabled: (enabled) => ipcRenderer.invoke('syncSetEnabled', enabled),
+  syncCancelPairing: () => ipcRenderer.invoke('syncCancelPairing'),
   onItemsChanged: (cb) => {
     const handler = (_e: unknown, n: number): void => cb(n)
     ipcRenderer.on('items-changed', handler)

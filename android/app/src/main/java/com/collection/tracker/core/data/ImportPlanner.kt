@@ -16,9 +16,9 @@ data class ImportPlan(
  */
 object ImportPlanner {
     fun plan(existing: List<CollectionItem>, incoming: List<CollectionItem>): ImportPlan {
-        val live = existing.filter { !it.isDeleted() }
-        val seenUrls = live.mapNotNull { normalizeSourceUrl(it.sourceUrl) }.toMutableSet()
-        val seenTitles = live.map { titleKey(it) }.toMutableSet()
+        // Gồm cả dấu vết xoá: nhập lại không được làm mục đã xoá xuất hiện trở lại.
+        val seenUrls = existing.mapNotNull { normalizeSourceUrl(it.sourceUrl) }.toMutableSet()
+        val seenTitles = existing.map { titleKey(it) }.toMutableSet()
         val fresh = ArrayList<CollectionItem>()
         var skipped = 0
         for (item in incoming) {

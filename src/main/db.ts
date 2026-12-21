@@ -10,9 +10,11 @@ import {
   unlinkSync
 } from 'fs'
 import { dirname, join } from 'path'
+import { randomUUID } from 'crypto'
 import { backupName, filesToPrune } from './backup-policy'
 import { storeCover } from './covers'
 import type { Item, NewItem } from '../shared/types'
+import type { SyncItem } from './sync-merge'
 
 const KEEP_BACKUPS = 7
 
@@ -122,7 +124,11 @@ export function initDb(): void {
       moved_to      TEXT,
       fail_count    INTEGER NOT NULL DEFAULT 0,
       last_ok       INTEGER,
-      muted         INTEGER NOT NULL DEFAULT 0
+      muted         INTEGER NOT NULL DEFAULT 0,
+      sync_id       TEXT,
+      progress_rev  INTEGER NOT NULL DEFAULT 0,
+      meta_at       INTEGER,
+      deleted_at    INTEGER
     );
     CREATE TABLE IF NOT EXISTS settings (
       key   TEXT PRIMARY KEY,
@@ -141,7 +147,34 @@ export function initDb(): void {
     d.run('ALTER TABLE items ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0')
   }
   if (!has('last_ok')) d.run('ALTER TABLE items ADD COLUMN last_ok INTEGER')
+  if (!has('sync_id')) d.run('ALTER TABLE items ADD COLUMN sync_id TEXT')
+  if (!has('progress_rev')) {
+    d.run('ALTER TABLE items ADD COLUMN progress_rev INTEGER NOT NULL DEFAULT 0')
+  }
+  if (!has('meta_at')) d.run('ALTER TABLE items ADD COLUMN meta_at INTEGER')
+  if (!has('deleted_at')) d.run('ALTER TABLE items ADD COLUMN deleted_at INTEGER')
+  // Dữ liệu cũ nhận sync_id mới và meta_at = updated_at. Không đổi updated_at của người dùng.
+  const syncRows = d.all(
+    `SELECT id, sync_id, meta_at, updated_at FROM items
+     WHERE sync_id IS NULL OR trim(sync_id) = '' OR meta_at IS NULL`
+  ) as unknown as { id: number; sync_id: string | null; meta_at: number | null; updated_at: number }[]
+  for (const row of syncRows) {
+    const syncId = row.sync_id && row.sync_id.trim() ? row.sync_id : randomUUID()
+    const metaAt = row.meta_at ?? row.updated_at ?? Date.now()
+    d.run('UPDATE items SET sync_id = ?, meta_at = ? WHERE id = ?', [syncId, metaAt, row.id])
+  }
+  d.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_items_sync_id ON items(sync_id)')
+  purgeExpiredTombstones()
   migrateCoversToFiles(d)
+}
+
+/** Dấu vết xoá được giữ 180 ngày; chỉ xoá vật lý sau thời hạn đó. */
+export function purgeExpiredTombstones(now: number = Date.now()): number {
+  const d = db
+  if (!d) return 0
+  const cutoff = now - 180 * 24 * 60 * 60 * 1000
+  const info = d.run('DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at < ?', [cutoff])
+  return Number(info.changes ?? 0)
 }
 
 /**
@@ -235,13 +268,30 @@ export function allSettings(): Record<string, string> {
 export function listItems(): Item[] {
   const d = db
   if (!d) return []
+  return d.all('SELECT * FROM items WHERE deleted_at IS NULL ORDER BY updated_at DESC') as unknown as Item[]
+}
+
+/** Dùng riêng cho đồng bộ: có cả dấu vết xoá; không dùng để hiển thị/quét/xuất/thông báo. */
+export function listSyncItems(): Item[] {
+  const d = db
+  if (!d) return []
   return d.all('SELECT * FROM items ORDER BY updated_at DESC') as unknown as Item[]
 }
 
 export function getItem(id: number): Item | null {
   const d = db
   if (!d) return null
-  return (d.get('SELECT * FROM items WHERE id = ?', [id]) as unknown as Item) ?? null
+  return (d.get('SELECT * FROM items WHERE id = ? AND deleted_at IS NULL', [id]) as unknown as Item) ?? null
+}
+
+/** Ảnh bìa của một mục đã đồng bộ; chỉ trả mục còn sống. */
+export function getLiveItemBySyncId(syncId: string): Item | null {
+  const d = db
+  if (!d) return null
+  return (
+    (d.get('SELECT * FROM items WHERE sync_id = ? AND deleted_at IS NULL', [syncId]) as unknown as Item) ??
+    null
+  )
 }
 
 /** Backups carry their own timestamps; a live add always uses now. */
@@ -255,8 +305,9 @@ export function addItem(it: NewItem): Item | null {
   const info = d.run(
     `INSERT INTO items
        (type, title, cover_url, source_url, read_url, anilist_id, adapter, status,
-        current, current_label, latest, total, note, created_at, updated_at, last_checked, muted)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
+        current, current_label, latest, total, note, created_at, updated_at, last_checked, muted,
+        sync_id, progress_rev, meta_at, deleted_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,0,?,NULL)`,
     [
       it.type,
       it.title,
@@ -273,7 +324,9 @@ export function addItem(it: NewItem): Item | null {
       it.note ?? null,
       stampValue(it.created_at, now),
       stampValue(it.updated_at, now),
-      it.muted ? 1 : 0
+      it.muted ? 1 : 0,
+      randomUUID(),
+      stampValue(it.updated_at, now)
     ]
   )
   return getItem(Number(info.lastInsertRowid))
@@ -354,6 +407,16 @@ export function updateItem(
     effective.fail_count = 0
     effective.last_ok = null
   }
+  const progressFields = ['current', 'read_url', 'current_label'] as const
+  const progressChanged = progressFields.some(
+    (k) => k in effective && effective[k] !== currentRecord?.[k]
+  )
+  const metaFields = ['type', 'title', 'total', 'status', 'note', 'muted', 'source_url'] as const
+  const metaChanged = metaFields.some((k) => k in effective && effective[k] !== currentRecord?.[k])
+  if (progressChanged) {
+    effective.progress_rev = (Number(currentRecord?.progress_rev) || 0) + 1
+  }
+  if (metaChanged) effective.meta_at = Date.now()
   const keys = Object.keys(effective)
   if (keys.length) {
     const touch = opts.touch !== false
@@ -373,5 +436,101 @@ export function updateItem(
  */
 export function removeItem(id: number): void {
   if (!db) return
-  db.run('DELETE FROM items WHERE id = ?', [id])
+  const now = Date.now()
+  db.run('UPDATE items SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
+    now,
+    now,
+    id
+  ])
+}
+
+/**
+ * Ghi kết quả gộp vào DB trong một transaction. Không đụng tới meta_at/progress_rev bằng
+ * logic sửa tay: các cột đồng bộ lấy nguyên từ kết quả gộp. Bìa, notified_latest, lỗi nguồn
+ * và các trường cục bộ khác của dòng cũ được giữ nguyên.
+ */
+export function applySyncMerge(
+  merged: SyncItem[],
+  localMatches: Record<string, string>
+): void {
+  const d = db
+  if (!d) throw new Error('cơ sở dữ liệu chưa mở')
+  const rows = d.all('SELECT * FROM items') as unknown as Item[]
+  const bySyncId = new Map(rows.map((row) => [row.sync_id, row]))
+  d.run('BEGIN IMMEDIATE')
+  try {
+    for (const item of merged) {
+      const oldSyncId = localMatches[item.sync_id]
+      const old = oldSyncId ? bySyncId.get(oldSyncId) : undefined
+      if (old) {
+        d.run(
+          `UPDATE items SET type=?, title=?, source_url=?, read_url=?, anilist_id=?, adapter=?,
+             status=?, current=?, current_label=?, latest=?, total=?, note=?, muted=?,
+             created_at=?, updated_at=?, sync_id=?, progress_rev=?, meta_at=?, deleted_at=?
+           WHERE id = ?`,
+          [
+            item.type,
+            item.title,
+            item.source_url,
+            item.read_url,
+            item.anilist_id,
+            item.adapter,
+            item.status,
+            item.current,
+            item.current_label,
+            item.latest,
+            item.total,
+            item.note,
+            item.muted,
+            item.created_at,
+            item.updated_at,
+            item.sync_id,
+            item.progress_rev,
+            item.meta_at,
+            item.deleted_at,
+            old.id
+          ]
+        )
+      } else {
+        d.run(
+          `INSERT INTO items
+             (type, title, cover_url, source_url, read_url, anilist_id, adapter, status,
+              current, current_label, latest, total, note, created_at, updated_at,
+              last_checked, check_error, check_reason, moved_to, fail_count, last_ok, muted,
+              notified_latest, sync_id, progress_rev, meta_at, deleted_at)
+           VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,0,NULL,?,?,?,?,?,?)`,
+          [
+            item.type,
+            item.title,
+            item.source_url,
+            item.read_url,
+            item.anilist_id,
+            item.adapter,
+            item.status,
+            item.current,
+            item.current_label,
+            item.latest,
+            item.total,
+            item.note,
+            item.created_at,
+            item.updated_at,
+            item.muted,
+            item.latest,
+            item.sync_id,
+            item.progress_rev,
+            item.meta_at,
+            item.deleted_at
+          ]
+        )
+      }
+    }
+    d.run('COMMIT')
+  } catch (e) {
+    try {
+      d.run('ROLLBACK')
+    } catch {
+      /* transaction đã đóng */
+    }
+    throw e
+  }
 }

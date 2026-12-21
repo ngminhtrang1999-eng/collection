@@ -13,13 +13,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +34,11 @@ import androidx.compose.ui.unit.dp
 import com.collection.tracker.core.text.formatBytes
 import com.collection.tracker.core.text.shortDateTime
 import com.collection.tracker.data.AppSettings
+import com.collection.tracker.core.sync.PairingCodec
+import com.collection.tracker.core.sync.PairingFormatException
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 @Composable
 fun SettingsScreen(
@@ -45,9 +56,43 @@ fun SettingsScreen(
     onNetTruyenLogin: () -> Unit,
     onNetTruyenLogout: () -> Unit,
     onXiaomiGuide: () -> Unit,
-    onSync: () -> Unit
+    paired: Boolean,
+    syncRunning: Boolean,
+    onSync: () -> Unit,
+    onPairingRaw: (String) -> Unit,
+    onUnpair: () -> Unit,
+    onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    var showPairDialog by rememberSaveable { mutableStateOf(false) }
+    var pairText by rememberSaveable { mutableStateOf("") }
+
+    fun scanPairingQr() {
+        try {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+            GmsBarcodeScanning.getClient(context, options).startScan()
+                .addOnSuccessListener { barcode ->
+                    val raw = barcode.rawValue
+                    if (raw.isNullOrBlank()) {
+                        onMessage("Mã QR không có nội dung")
+                    } else {
+                        try {
+                            PairingCodec.parse(raw)
+                            onPairingRaw(raw)
+                        } catch (e: PairingFormatException) {
+                            onMessage(e.message ?: "Mã QR không phải mã ghép đôi Collection")
+                        }
+                    }
+                }
+                .addOnCanceledListener { onMessage("Đã huỷ quét mã QR") }
+                .addOnFailureListener { onMessage("Không mở được trình quét QR. Hãy nhập mã chữ.") }
+        } catch (_: Exception) {
+            onMessage("Không mở được trình quét QR. Hãy nhập mã chữ.")
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -180,13 +225,90 @@ fun SettingsScreen(
                 "Đồng bộ lần cuối: ${shortDateTime(settings.lastSyncAt)}",
                 style = MaterialTheme.typography.bodyMedium
             )
+            if (!settings.lastSyncMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    settings.lastSyncMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (paired) "Trạng thái ghép đôi: Đã ghép đôi với máy tính"
+                else "Trạng thái ghép đôi: Chưa ghép đôi. Hãy bật đồng bộ trên PC rồi quét mã QR hoặc nhập mã chữ.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(6.dp))
             Button(
                 onClick = onSync,
+                enabled = paired && !syncRunning,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            ) { Text("Đồng bộ ngay") }
+            ) { Text(if (syncRunning) "Đang đồng bộ…" else "Đồng bộ ngay") }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { scanPairingQr() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Quét mã QR ghép đôi") }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { showPairDialog = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Nhập mã chữ ghép đôi") }
+            if (paired) {
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = onUnpair,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("Xoá ghép đôi trên điện thoại") }
+            }
         }
         item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    if (showPairDialog) {
+        AlertDialog(
+            onDismissRequest = { showPairDialog = false },
+            title = { Text("Nhập mã chữ ghép đôi") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Dán mã chữ hiển thị trong Cài đặt → Đồng bộ điện thoại trên PC. Mã chứa khoá ghép đôi, không chia sẻ cho người khác.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pairText,
+                        onValueChange = { pairText = it },
+                        label = { Text("Mã ghép đôi") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        try {
+                            PairingCodec.parse(pairText)
+                            onPairingRaw(pairText)
+                            showPairDialog = false
+                            pairText = ""
+                        } catch (e: PairingFormatException) {
+                            onMessage(e.message ?: "Mã ghép đôi không hợp lệ")
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Lưu") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPairDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Huỷ") }
+            }
+        )
     }
 }
 

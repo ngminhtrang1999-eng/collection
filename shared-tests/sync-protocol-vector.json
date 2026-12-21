@@ -1,0 +1,24 @@
+{
+  "description": "Một khung thử cố định (khoá giả 0x42, nonce cố định) để kiểm tra tương thích mã hoá Node ↔ Kotlin. Không phải khoá thật.",
+  "key_hex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "nonce_hex": "000102030405060708090a0b",
+  "challenge_hex": "00112233445566778899aabbccddeeff",
+  "direction": "pc",
+  "seq": 7,
+  "payload": {
+    "type": "hello",
+    "protocol": 1,
+    "pc_now": 1800000000000,
+    "port": 47811
+  },
+  "frame_hex": "000000a5000102030405060708090a0b7efce5a4c149d031bf6e217fbdb2791710edbc05d42681867fbb1a16b636cd9c0bd5e6d5530a13c1da4536233fb1e55c59de242698b95b3d1fe681f5a76198b1f949c56b3ff63b303444c4f5a394a1a3a9c4159e753dc41174d57508bcd10e5546e94fcf2f4524d4bf096ac31acfb3ed534ae715ba3f66defd7a63be350bd4b3bed56e07d79431581743d43a7d96d80cd7824c7fb95e42f7e2",
+  "decoded": {
+    "type": "hello",
+    "protocol": 1,
+    "pc_now": 1800000000000,
+    "port": 47811,
+    "challenge": "00112233445566778899aabbccddeeff",
+    "direction": "pc",
+    "seq": 7
+  }
+}

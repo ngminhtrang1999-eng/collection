@@ -15,10 +15,12 @@
   },
   "dependencies": {
     "cheerio": "^1.0.0",
-    "node-sqlite3-wasm": "^0.8.45"
+    "node-sqlite3-wasm": "^0.8.45",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
@@ -33,11 +35,20 @@
   "build": {
     "appId": "com.collection.tracker",
     "productName": "Collection",
-    "directories": { "output": "release" },
-    "files": ["out/**/*", "package.json"],
-    "asarUnpack": ["**/node_modules/node-sqlite3-wasm/**"],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "**/node_modules/node-sqlite3-wasm/**"
+    ],
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "icon": "build/icon.png"
     },
     "nsis": {

@@ -17,6 +17,19 @@ export function onBadgeChanged(fn: () => void): void {
   onBadge = fn
 }
 
+/** Server đồng bộ hỏi trước khi gộp; PC đang quét thì chờ lượt quét hiện tại xong. */
+export function isScanRunning(): boolean {
+  return running !== null
+}
+
+export function waitForCurrentScan(): Promise<void> {
+  if (!running) return Promise.resolve()
+  return running.then(
+    () => undefined,
+    () => undefined
+  )
+}
+
 export function emitItemsChanged(newCount: number = 0): void {
   onChanged?.(newCount)
 }

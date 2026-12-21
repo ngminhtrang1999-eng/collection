@@ -5,7 +5,11 @@ import com.collection.tracker.CollectionApp
 import com.collection.tracker.data.ScanOutcome
 import com.collection.tracker.notifications.NotificationCoordinator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -34,16 +38,25 @@ object CheckCoordinator {
             var outcome: ScanOutcome? = null
             var timedOut = false
             var unexpected = false
-            try {
-                outcome = withTimeout(DEADLINE_MS) {
-                    app.repository.scanAll { done, total -> onProgress(done, total) }
+            coroutineScope {
+                // withTimeout không tự ngắt lời gọi OkHttp đồng bộ; watchdog huỷ call đang chạy.
+                val watchdog = launch(Dispatchers.Default) {
+                    delay(DEADLINE_MS)
+                    app.sourceGateway.cancelActiveCalls()
                 }
-            } catch (_: TimeoutCancellationException) {
-                timedOut = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                unexpected = true
+                try {
+                    outcome = withTimeout(DEADLINE_MS) {
+                        app.repository.scanAll { done, total -> onProgress(done, total) }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    timedOut = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    unexpected = true
+                } finally {
+                    watchdog.cancel()
+                }
             }
             val now = System.currentTimeMillis()
             app.settings.setLastBackgroundCheckAt(now)

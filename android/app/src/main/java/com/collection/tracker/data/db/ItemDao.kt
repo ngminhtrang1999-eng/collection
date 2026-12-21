@@ -21,6 +21,9 @@ interface ItemDao {
     @Query("SELECT * FROM items WHERE id = :id AND deleted_at IS NULL")
     suspend fun liveById(id: Long): ItemEntity?
 
+    @Query("SELECT * FROM items WHERE sync_id = :syncId AND deleted_at IS NULL")
+    suspend fun liveBySyncId(syncId: String): ItemEntity?
+
     @Query("SELECT * FROM items WHERE id = :id")
     suspend fun includingDeletedById(id: Long): ItemEntity?
 
@@ -38,4 +41,7 @@ interface ItemDao {
 
     @Query("DELETE FROM items")
     suspend fun deleteAll()
+
+    @Query("DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at < :cutoff")
+    suspend fun purgeExpiredTombstones(cutoff: Long): Int
 }

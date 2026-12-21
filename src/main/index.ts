@@ -14,6 +14,7 @@ import {
   onItemsChanged,
   onBadgeChanged
 } from './scheduler'
+import { initSyncService, stopSyncService } from './sync-service'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -128,6 +129,7 @@ app.whenReady().then(() => {
   registerCoverProtocol() // before any window can load a cover:// image
   initDb()
   registerIpc(applyAutostart)
+  void initSyncService()
   createWindow()
 
   tray = createTray(
@@ -166,6 +168,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   markQuitting()
   stopScheduler()
+  void stopSyncService()
 })
 
 app.on('will-quit', () => {

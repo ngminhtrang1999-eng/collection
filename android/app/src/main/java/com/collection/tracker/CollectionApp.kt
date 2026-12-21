@@ -12,10 +12,16 @@ import com.collection.tracker.data.SettingsStore
 import com.collection.tracker.data.db.CollectionDatabase
 import com.collection.tracker.core.source.SourceGateway
 import com.collection.tracker.security.SecretStore
+import com.collection.tracker.security.SyncPairingStore
 import com.collection.tracker.notifications.AppForeground
 import com.collection.tracker.notifications.NotificationChannels
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class CollectionApp : Application(), ImageLoaderFactory {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     lateinit var repository: CollectionRepository
         private set
     lateinit var settings: SettingsStore
@@ -26,6 +32,8 @@ class CollectionApp : Application(), ImageLoaderFactory {
         private set
     lateinit var sourceGateway: SourceGateway
         private set
+    lateinit var pairingStore: SyncPairingStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -35,12 +43,14 @@ class CollectionApp : Application(), ImageLoaderFactory {
         cacheManager = ImageCacheManager(this)
         secrets = SecretStore(this)
         sourceGateway = SourceGateway.default()
+        pairingStore = SyncPairingStore(secrets)
         repository = CollectionRepository(
             db = CollectionDatabase.open(this),
             covers = CoverFiles(filesDir),
             gateway = sourceGateway,
             secrets = secrets
         )
+        appScope.launch { repository.purgeExpiredTombstones() }
     }
 
     override fun newImageLoader(): ImageLoader =

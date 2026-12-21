@@ -28,6 +28,10 @@ import com.collection.tracker.core.source.toSourceError
 import com.collection.tracker.core.source.withScanFailure
 import com.collection.tracker.core.source.withScanSuccess
 import com.collection.tracker.security.SecretStore
+import com.collection.tracker.core.sync.SyncCoverData
+import com.collection.tracker.core.sync.SyncItem
+import com.collection.tracker.core.sync.SyncMerge
+import com.collection.tracker.core.sync.toSyncItem
 import com.collection.tracker.data.db.CollectionDatabase
 import com.collection.tracker.data.db.toEntity
 import com.collection.tracker.data.db.toModel
@@ -36,6 +40,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.UUID
 
 data class ImportSummary(
@@ -90,6 +96,90 @@ class CollectionRepository(
         dao.liveById(id)?.toModel()
     }
 
+    suspend fun syncItemsIncludingDeleted(): List<SyncItem> = withContext(Dispatchers.IO) {
+        dao.allIncludingDeleted().map { it.toModel().toSyncItem() }
+    }
+
+    /** Dấu vết xoá được giữ 180 ngày rồi mới xoá vật lý, giống PC. */
+    suspend fun purgeExpiredTombstones(now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+        val cutoff = now - 180L * 24L * 60L * 60L * 1000L
+        dao.purgeExpiredTombstones(cutoff)
+    }
+
+    /**
+     * Ghi toàn bộ kết quả gộp trong một transaction. Giữ bìa/notified_latest/lỗi nguồn cục bộ
+     * của dòng cũ; mục mới từ PC nhận notified_latest = latest để không báo dồn chương cũ.
+     */
+    suspend fun applySyncMerged(merged: List<SyncItem>, syncCovers: Map<String, SyncCoverData>): Int =
+        withContext(Dispatchers.IO) {
+            val preparedCovers = HashMap<String, String?>()
+            for ((syncId, cover) in syncCovers) {
+                preparedCovers[syncId] = covers.storeBytes(cover.data, cover.mime)
+            }
+            val now = System.currentTimeMillis()
+            var added = 0
+            db.withTransaction {
+                val all = dao.allIncludingDeleted().map { it.toModel() }
+                val mapping = SyncMerge.mergeCollections(all.map { it.toSyncItem() }, merged, false).localMatches
+                val bySyncId = all.associateBy { it.syncId }
+                for (item in merged) {
+                    val old = mapping[item.syncId]?.let { bySyncId[it] }
+                    if (old != null) {
+                        val next = old.copy(
+                            type = item.type,
+                            title = item.title,
+                            coverUrl = old.coverUrl?.takeIf { it.isNotBlank() } ?: preparedCovers[item.syncId],
+                            sourceUrl = item.sourceUrl,
+                            readUrl = item.readUrl,
+                            anilistId = item.anilistId,
+                            adapter = item.adapter,
+                            status = item.status,
+                            current = item.current,
+                            currentLabel = item.currentLabel,
+                            latest = item.latest,
+                            total = item.total,
+                            note = item.note,
+                            muted = item.muted,
+                            createdAt = item.createdAt,
+                            updatedAt = item.updatedAt,
+                            syncId = item.syncId,
+                            progressRev = item.progressRev,
+                            metaAt = item.metaAt,
+                            deletedAt = item.deletedAt
+                        )
+                        if (next != old) dao.replace(next.toEntity())
+                    } else {
+                        val fresh = CollectionItem(
+                            type = item.type,
+                            title = item.title,
+                            coverUrl = preparedCovers[item.syncId],
+                            sourceUrl = item.sourceUrl,
+                            readUrl = item.readUrl,
+                            anilistId = item.anilistId,
+                            adapter = item.adapter,
+                            status = item.status,
+                            current = item.current,
+                            currentLabel = item.currentLabel,
+                            latest = item.latest,
+                            total = item.total,
+                            note = item.note,
+                            muted = item.muted,
+                            createdAt = item.createdAt.takeIf { it > 0 } ?: now,
+                            updatedAt = item.updatedAt.takeIf { it > 0 } ?: now,
+                            notifiedLatest = item.latest,
+                            syncId = item.syncId,
+                            progressRev = item.progressRev,
+                            metaAt = item.metaAt,
+                            deletedAt = item.deletedAt
+                        )
+                        dao.insertAll(listOf(fresh.toEntity()))
+                        added++
+                    }
+                }
+            }
+            added
+        }
+
     suspend fun importFromUri(resolver: ContentResolver, uri: Uri): ImportSummary {
         val raw = try {
             withContext(Dispatchers.IO) {
@@ -112,7 +202,7 @@ class CollectionRepository(
         }
         return try {
             withContext(Dispatchers.IO) {
-                val existing = dao.live().map { it.toModel() }
+                val existing = dao.allIncludingDeleted().map { it.toModel() }
                 val plan = ImportPlanner.plan(existing, parsed.items)
                 val now = System.currentTimeMillis()
                 val entities = plan.fresh.map { original ->
@@ -229,6 +319,7 @@ class CollectionRepository(
             val otherItems = candidates.filter { !isNetTruyenItem(it) }
 
             if (netItems.isNotEmpty()) {
+                currentCoroutineContext().ensureActive()
                 val fetched = try {
                     val cookie = secrets?.loadNettruyenCookie()
                     gateway.nettruyen.fetchFollowed(cookie)
@@ -252,6 +343,7 @@ class CollectionRepository(
                 if (fetched != null) {
                     val comicsByUrl = fetched.associateBy { normalizeUrlKey(it.url) }
                     for (item in netItems) {
+                        currentCoroutineContext().ensureActive()
                         val comic = comicsByUrl[normalizeUrlKey(item.sourceUrl)]
                         if (comic == null) {
                             val err = SourceError(FailReasons.NO_DATA, "Không tìm thấy chương nào")
@@ -280,6 +372,7 @@ class CollectionRepository(
                     val urls = liveNow.mapNotNull { normalizeUrlKey(it.sourceUrl).takeIf { v -> v.isNotBlank() } }.toMutableSet()
                     val titles = liveNow.filter { it.type == "comic" }.map { normalizeTitleKey(it.title) }.toMutableSet()
                     for (comic in fetched) {
+                        currentCoroutineContext().ensureActive()
                         val urlKey = normalizeUrlKey(comic.url)
                         val titleKey = normalizeTitleKey(comic.title)
                         if (urlKey in urls || titleKey in titles) continue
@@ -320,6 +413,7 @@ class CollectionRepository(
 
             val breaker = HostBreaker()
             for (item in otherItems) {
+                currentCoroutineContext().ensureActive()
                 val source = item.sourceUrl ?: continue
                 val host = hostOf(source).orEmpty()
                 val open = breaker.failureFor(host)
@@ -331,6 +425,7 @@ class CollectionRepository(
                     continue
                 }
                 try {
+                    currentCoroutineContext().ensureActive()
                     val latest = gateway.series.scanSeriesLatest(source)
                     val safeLatest = maxOf(item.latest, latest)
                     val next = item.withScanSuccess(safeLatest, now)

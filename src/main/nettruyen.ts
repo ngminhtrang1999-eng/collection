@@ -393,7 +393,8 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
   }
   if (!comics.length) return { ...empty, ok: true }
 
-  const existing = db.listItems()
+  // Gồm cả dấu vết xoá: mục đã xoá không được quét danh sách theo dõi thêm lại âm thầm.
+  const existing = db.listSyncItems()
   const byUrl = new Map<string, Item>()
   const byTitle = new Map<string, Item>()
   for (const it of existing) {
@@ -415,6 +416,10 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
   for (const c of comics) {
     const hit = byUrl.get(norm(c.url)) || byTitle.get(titleKey(c.title))
     if (hit) {
+      if (hit.deleted_at != null) {
+        skipped++
+        continue
+      }
       // already tracked: sync progress/latest/cover/read-link only when it is the same page
       if (norm(hit.source_url) === norm(c.url)) {
         const patch = syncPatch(hit, c, covers.get(c.url))

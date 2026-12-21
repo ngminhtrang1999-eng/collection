@@ -17,6 +17,11 @@ data class SourceResponse(
 
 /** OkHttp tối giản, chuyển hướng thủ công để phát hiện login/moved và không tự vượt Cloudflare. */
 class SourceHttp(private val client: OkHttpClient) {
+    /** Huỷ mọi lời gọi đang chạy khi hết hạn chung 60 giây của một lượt kiểm tra. */
+    fun cancelActiveCalls() {
+        client.dispatcher.cancelAll()
+    }
+
     fun get(
         url: String,
         cookie: String? = null,

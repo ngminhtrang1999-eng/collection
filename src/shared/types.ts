@@ -29,6 +29,11 @@ export interface Item {
   moved_to: string | null
   fail_count: number
   last_ok: number | null
+  // Đồng bộ PC ↔ điện thoại (không xuất trong tệp backup thường)
+  sync_id: string
+  progress_rev: number
+  meta_at: number
+  deleted_at: number | null
 }
 
 export interface Settings {
@@ -105,6 +110,15 @@ export interface NetTruyenStatus {
   user: string | null
 }
 
+export interface SyncStatus {
+  enabled: boolean
+  running: boolean
+  port: number
+  pairingCode: string | null
+  qrDataUrl: string | null
+  error: string | null
+}
+
 export interface RefreshResult {
   id: number
   latest: number
@@ -144,6 +158,10 @@ export interface CollectionAPI {
   ntSetCookie: (raw: string) => Promise<{ ok: boolean; count: number }>
   ntSignOut: () => Promise<void>
   ntSync: () => Promise<NetTruyenSyncResult>
+  // PC ↔ Android sync server
+  syncStatus: () => Promise<SyncStatus>
+  syncSetEnabled: (enabled: boolean) => Promise<SyncStatus>
+  syncCancelPairing: () => Promise<SyncStatus>
   // main → renderer: background refresh finished (reload list); payload = new-chapter count
   onItemsChanged: (cb: (newCount: number) => void) => () => void
   // main → renderer: live progress of a scan run (manual, scheduled or tray); null = done

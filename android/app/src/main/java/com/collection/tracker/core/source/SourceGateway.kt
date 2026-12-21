@@ -9,6 +9,10 @@ class SourceGateway(
     val nettruyen: NettruyenSource,
     val series: SeriesSource
 ) {
+    fun cancelActiveCalls() {
+        http.cancelActiveCalls()
+    }
+
     companion object {
         fun default(): SourceGateway {
             val client = OkHttpClient.Builder()
