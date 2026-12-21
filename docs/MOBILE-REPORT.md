@@ -10,7 +10,7 @@
 | M2 | Đạt | `486693b812109098b31c70f6a2ed1c9df237e909` | `testDebugUnitTest lintDebug assembleDebug` đạt |
 | M3 | Đạt | `57861ca9c4eeb7d1eb94854aa772a962088d88aa` | `testDebugUnitTest lintDebug assembleDebug` đạt |
 | M4 | Đạt | `b35952d9f9db810db9d95585c87883bc331798b1` | `testDebugUnitTest lintDebug assembleRelease` đạt; APK release 1.801.698 byte ≤ 8 MB |
-| M5 | Đạt | `edb7d1a5adcba1ee8a4ceaa69a2953df610dfa0c` | Android `testDebugUnitTest lintDebug assembleRelease` đạt; PC `npm ci`, `typecheck`, `test`, `build` đạt; APK release 2.158.720 byte ≤ 8 MB |
+| M5 | Đạt | `c0f722b732a101db737c6b35b0bf59bec6bf9555` | Android `testDebugUnitTest lintDebug assembleRelease` đạt; PC `npm ci`, `typecheck`, `test`, `build` đạt; APK release 2.158.720 byte ≤ 8 MB |
 
 ## M1 — Khung app, dữ liệu, nhập file
 
@@ -254,7 +254,7 @@ npm run build           -> exit 0
 | M2 | Đạt | `486693b812109098b31c70f6a2ed1c9df237e909` | Giao diện, lọc/sắp xếp/tìm kiếm không dấu, 16 test |
 | M3 | Đạt | `57861ca9c4eeb7d1eb94854aa772a962088d88aa` | Nguồn truyện, đăng nhập mã hoá, trình đọc, 41 test |
 | M4 | Đạt | `b35952d9f9db810db9d95585c87883bc331798b1` | WorkManager 12:00, thông báo/nhắc, Xiaomi, release ≤8 MB, 53 test |
-| M5 | Đạt | `edb7d1a5adcba1ee8a4ceaa69a2953df610dfa0c` | Gộp chung + vector, TCP 47811, QR, đồng bộ hai chiều, Android 58 test / PC 101 test |
+| M5 | Đạt | `c0f722b732a101db737c6b35b0bf59bec6bf9555` | Gộp chung + vector, TCP 47811, QR, đồng bộ hai chiều, Android 58 test / PC 101 test |
 
 - Nhánh làm việc: `feat/android`. Không push, không merge vào `main`, không đổi sang nhánh khác. Không sửa gì ngoài `C:\Users\trang\collection-mobile`.
 - Commit cuối này chỉ cập nhật báo cáo tổng hợp (không phải commit mốc mới, không đổi mã nguồn).
