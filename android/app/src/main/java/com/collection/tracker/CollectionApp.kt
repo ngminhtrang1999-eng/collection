@@ -12,6 +12,8 @@ import com.collection.tracker.data.SettingsStore
 import com.collection.tracker.data.db.CollectionDatabase
 import com.collection.tracker.core.source.SourceGateway
 import com.collection.tracker.security.SecretStore
+import com.collection.tracker.notifications.AppForeground
+import com.collection.tracker.notifications.NotificationChannels
 
 class CollectionApp : Application(), ImageLoaderFactory {
     lateinit var repository: CollectionRepository
@@ -27,6 +29,8 @@ class CollectionApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        AppForeground.register(this)
+        NotificationChannels.ensure(this)
         settings = SettingsStore(this)
         cacheManager = ImageCacheManager(this)
         secrets = SecretStore(this)

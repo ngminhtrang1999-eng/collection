@@ -3,12 +3,15 @@ package com.collection.tracker.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -18,9 +21,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.collection.tracker.core.text.shortDateTime
 
 @Composable
-fun XiaomiGuideScreen(onBack: () -> Unit) {
+fun XiaomiGuideScreen(
+    lastBackgroundCheckAt: Long?,
+    onBack: () -> Unit,
+    onOpenAutoStart: () -> Unit,
+    onOpenBattery: () -> Unit,
+    onSendTest: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -45,20 +55,39 @@ fun XiaomiGuideScreen(onBack: () -> Unit) {
             title = "Bật “Tự khởi chạy”",
             body = "Mở thông tin ứng dụng Collection → Tự khởi chạy → bật cho phép. Việc này giúp HyperOS không chặn lịch kiểm tra sau khi khởi động lại máy."
         )
+        OutlinedButton(
+            onClick = onOpenAutoStart,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) { Text("Mở cài đặt Tự khởi chạy") }
         GuideStep(
             number = "2",
             title = "Đặt pin “Không hạn chế”",
             body = "Mở thông tin ứng dụng Collection → Tiết kiệm pin → chọn Không hạn chế. Không cần tắt tối ưu pin cho toàn bộ điện thoại."
         )
+        OutlinedButton(
+            onClick = onOpenBattery,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) { Text("Mở cài đặt Pin") }
         Text(
-            "Application không tự bật WARP và không giữ foreground service. Khi máy tắt NetTruyen vì WARP tắt, ứng dụng sẽ nhắc bạn bật WARP rồi kiểm tra lại.",
+            "Nếu máy không có trang cài đặt riêng của Xiaomi, nút sẽ mở trang thông tin ứng dụng Collection.",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            "Các nút mở đúng trang cài đặt, gửi thông báo thử và lần kiểm tra nền gần nhất sẽ có ở mốc M4.",
-            color = MaterialTheme.colorScheme.outline
+            "Ứng dụng không tự bật WARP và không dùng foreground service. Khi máy tắt NetTruyen vì WARP tắt, ứng dụng sẽ nhắc bạn bật WARP rồi kiểm tra lại.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        OutlinedButton(
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "Lần kiểm tra nền gần nhất: ${shortDateTime(lastBackgroundCheckAt)}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.secondary
+        )
+        Button(
+            onClick = onSendTest,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) { Text("Gửi thông báo thử") }
+        TextButton(
             onClick = onBack,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         ) { Text("Đã hiểu") }

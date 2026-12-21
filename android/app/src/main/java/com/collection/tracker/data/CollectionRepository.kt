@@ -9,6 +9,8 @@ import com.collection.tracker.core.data.BackupParser
 import com.collection.tracker.core.data.ImportPlanner
 import com.collection.tracker.core.model.CollectionItem
 import com.collection.tracker.core.model.ItemStatus
+import com.collection.tracker.core.notify.NotificationPlan
+import com.collection.tracker.core.notify.NotificationPolicy
 import com.collection.tracker.core.source.FailReasons
 import com.collection.tracker.core.source.FollowedComic
 import com.collection.tracker.core.source.HostBreaker
@@ -63,7 +65,9 @@ data class ScanOutcome(
     val results: List<RefreshResult>,
     val added: Int,
     val freshCount: Int,
-    val completed: Boolean = true
+    val completed: Boolean = true,
+    val networkFailure: Boolean = false,
+    val loginFailure: Boolean = false
 )
 
 /** Cầu nối giữa logic thuần trong `core` và Room/tệp của Android. */
@@ -214,6 +218,8 @@ class CollectionRepository(
             val results = ArrayList<RefreshResult>()
             var done = 0
             var added = 0
+            var networkFailure = false
+            var loginFailure = false
             fun step() {
                 done++
                 onProgress(done, total)
@@ -230,6 +236,10 @@ class CollectionRepository(
                     throw e
                 } catch (e: Exception) {
                     val err = e.toSourceError()
+                    if (err.reason == FailReasons.LOGIN) loginFailure = true
+                    if (err.reason in setOf(FailReasons.UNREACHABLE, FailReasons.TIMEOUT, FailReasons.BLOCKED, FailReasons.OFFLINE)) {
+                        networkFailure = true
+                    }
                     for (item in netItems) {
                         val next = item.withScanFailure(err.asHostFailure(), now)
                         dao.replace(next.toEntity())
@@ -331,6 +341,10 @@ class CollectionRepository(
                     throw e
                 } catch (e: Exception) {
                     val err = e.toSourceError()
+                    if (err.reason == FailReasons.LOGIN) loginFailure = true
+                    if (err.reason in setOf(FailReasons.UNREACHABLE, FailReasons.TIMEOUT, FailReasons.BLOCKED, FailReasons.OFFLINE)) {
+                        networkFailure = true
+                    }
                     val next = item.withScanFailure(err.asHostFailure(), now)
                     dao.replace(next.toEntity())
                     breaker.recordFailure(host, err)
@@ -342,9 +356,29 @@ class CollectionRepository(
             ScanOutcome(
                 results = results,
                 added = added,
-                freshCount = results.count { it.changed }
+                freshCount = results.count { it.changed },
+                networkFailure = networkFailure,
+                loginFailure = loginFailure
             )
         }
+
+    /** Chỉ ghi notified_latest sau khi thông báo đã được đăng thành công. */
+    suspend fun markNotified(plan: NotificationPlan): Int = withContext(Dispatchers.IO) {
+        if (plan.all.isEmpty()) return@withContext 0
+        val live = dao.live().map { it.toModel() }
+        val marked = NotificationPolicy.markNotified(live, plan)
+        val targets = plan.all.associate { it.item.id to it.to }
+        var count = 0
+        db.withTransaction {
+            for (item in marked) {
+                val target = targets[item.id] ?: continue
+                if (item.notifiedLatest == target) continue
+                dao.replace(item.toEntity())
+                count++
+            }
+        }
+        count
+    }
 
     private fun isNetTruyenItem(item: CollectionItem): Boolean {
         val host = hostOf(item.sourceUrl.orEmpty()).orEmpty()

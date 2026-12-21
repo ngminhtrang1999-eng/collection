@@ -24,11 +24,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +58,13 @@ fun MainScreen(
     onCheckNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onRead: (CollectionItem) -> Unit,
-    onDetail: (CollectionItem) -> Unit
+    onDetail: (CollectionItem) -> Unit,
+    requestedFilter: String? = null,
+    onFilterRequestHandled: () -> Unit = {},
+    showFailureActions: Boolean = false,
+    canOpenWarp: Boolean = false,
+    onOpenWarp: () -> Unit = {},
+    onRetry: () -> Unit = {}
 ) {
     var filterName by rememberSaveable { mutableStateOf(CollectionFilter.ALL.name) }
     var sortName by rememberSaveable { mutableStateOf(CollectionSort.UPDATED.name) }
@@ -65,6 +73,12 @@ fun MainScreen(
     val sort = runCatching { CollectionSort.valueOf(sortName) }.getOrDefault(CollectionSort.UPDATED)
     val gridState = rememberLazyGridState()
     val continueState = rememberLazyListState()
+
+    LaunchedEffect(requestedFilter) {
+        val requested = requestedFilter ?: return@LaunchedEffect
+        runCatching { CollectionFilter.valueOf(requested) }.getOrNull()?.let { filterName = it.name }
+        onFilterRequestHandled()
+    }
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
@@ -98,6 +112,21 @@ fun MainScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.secondary
                 )
+            }
+            if (showFailureActions) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (canOpenWarp) {
+                        Button(
+                            onClick = onOpenWarp,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("Mở WARP") }
+                    }
+                    OutlinedButton(
+                        onClick = onRetry,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Thử lại") }
+                }
             }
         }
 

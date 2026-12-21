@@ -34,6 +34,8 @@ fun SettingsScreen(
     settings: AppSettings,
     cacheBytes: Long,
     loggedInNetTruyen: Boolean,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
     onBack: () -> Unit,
     onNotifications: (Boolean) -> Unit,
     onSetTime: (Int, Int) -> Unit,
@@ -80,6 +82,21 @@ fun SettingsScreen(
                     checked = settings.notificationsEnabled,
                     onCheckedChange = onNotifications
                 )
+            }
+        }
+        item {
+            Text(
+                if (hasNotificationPermission) "Quyền thông báo: Đã cho phép"
+                else "Quyền thông báo: Chưa cho phép",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (hasNotificationPermission) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            )
+            if (!hasNotificationPermission) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onRequestNotificationPermission,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("Bật quyền thông báo") }
             }
         }
         item {

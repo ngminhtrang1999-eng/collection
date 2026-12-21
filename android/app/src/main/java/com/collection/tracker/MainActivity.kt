@@ -1,5 +1,9 @@
 package com.collection.tracker
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,10 +15,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -26,15 +35,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.collection.tracker.core.model.CollectionItem
+import com.collection.tracker.core.notify.ReminderPolicy
+import com.collection.tracker.notifications.NotificationPublisher
 import com.collection.tracker.ui.DetailSheet
 import com.collection.tracker.ui.LoginScreen
 import com.collection.tracker.ui.MainScreen
 import com.collection.tracker.ui.ReaderScreen
 import com.collection.tracker.ui.SettingsScreen
 import com.collection.tracker.ui.XiaomiGuideScreen
+import com.collection.tracker.ui.isWarpInstalled
+import com.collection.tracker.ui.openWarpApp
+import com.collection.tracker.ui.openXiaomiAutoStart
+import com.collection.tracker.ui.openXiaomiBattery
 import com.collection.tracker.ui.theme.CollectionTheme
+import com.collection.tracker.work.CheckCoordinator
+import com.collection.tracker.work.CheckScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,18 +63,54 @@ import kotlinx.coroutines.withContext
 
 private enum class Destination { MAIN, SETTINGS, LOGIN, READER, XIAOMI }
 
+private data class AppNavigation(
+    val readerId: Long? = null,
+    val openNewFilter: Boolean = false,
+    val checkNow: Boolean = false
+)
+
+private fun parseNavigation(intent: Intent?): AppNavigation? {
+    if (intent == null) return null
+    val readerId = if (intent.hasExtra(NotificationPublisher.EXTRA_READER_ID)) {
+        intent.getLongExtra(NotificationPublisher.EXTRA_READER_ID, -1L).takeIf { it >= 0 }
+    } else null
+    val newFilter = intent.getStringExtra(NotificationPublisher.EXTRA_OPEN_FILTER) == "new"
+    val checkNow = intent.getBooleanExtra(NotificationPublisher.EXTRA_CHECK_NOW, false)
+    return if (readerId == null && !newFilter && !checkNow) null else AppNavigation(readerId, newFilter, checkNow)
+}
+
 class MainActivity : ComponentActivity() {
+    private val navigation = mutableStateOf<AppNavigation?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        navigation.value = parseNavigation(intent)
+        CheckScheduler.scheduleNext(this)
         val app = application as CollectionApp
         setContent {
-            CollectionTheme { CollectionRoot(app) }
+            CollectionTheme {
+                CollectionRoot(
+                    app = app,
+                    navigationRequest = navigation.value,
+                    onNavigationConsumed = { navigation.value = null }
+                )
+            }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        navigation.value = parseNavigation(intent)
     }
 }
 
 @Composable
-private fun CollectionRoot(app: CollectionApp) {
+private fun CollectionRoot(
+    app: CollectionApp,
+    navigationRequest: AppNavigation?,
+    onNavigationConsumed: () -> Unit
+) {
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
@@ -64,17 +121,35 @@ private fun CollectionRoot(app: CollectionApp) {
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var readerId by rememberSaveable { mutableStateOf<Long?>(null) }
     var readerUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var cacheRefresh by remember { mutableLongStateOf(0L) }
     var loggedInNetTruyen by remember { mutableStateOf(false) }
     var scanRunning by remember { mutableStateOf(false) }
     var scanStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastScanFailed by rememberSaveable { mutableStateOf(false) }
     var readerOpening by remember { mutableStateOf(false) }
+    var showNotificationRationale by rememberSaveable { mutableStateOf(false) }
+    var hasNotificationPermission by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val warpInstalled = remember { isWarpInstalled(context) }
     val destination = runCatching { Destination.valueOf(destinationName) }.getOrDefault(Destination.MAIN)
     val items by app.repository.observeItems().collectAsStateWithLifecycle(initialValue = null)
     val settings by app.settings.settings.collectAsStateWithLifecycle()
     val selectedItem = items?.firstOrNull { it.id == selectedId }
     val readerItem = items?.firstOrNull { it.id == readerId }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted
+        showNotificationRationale = false
+        message = if (granted) "Đã bật quyền thông báo" else "Quyền thông báo bị từ chối. Ứng dụng vẫn dùng bình thường."
+    }
 
     fun closeReader() {
         readerId = null
@@ -140,25 +215,32 @@ private fun CollectionRoot(app: CollectionApp) {
         scanStatus = "Đang kiểm tra…"
         scope.launch {
             try {
-                val outcome = app.repository.scanAll { done, total ->
-                    mainHandler.post { scanStatus = "Đang kiểm tra $done/$total…" }
+                val result = CheckCoordinator.run(context) { done, total ->
+                    mainHandler.post {
+                        scanStatus = if (total > 0) "Đang kiểm tra $done/$total…" else "Đang kiểm tra…"
+                    }
                 }
-                val fresh = outcome.freshCount
-                val failed = outcome.results.count { it.error != null }
-                val netFailure = outcome.results.any {
-                    it.error != null && it.reason in setOf("unreachable", "timeout", "login", "blocked")
-                }
+                lastScanFailed = !result.allClean
+                val outcome = result.outcome
+                val fresh = outcome?.freshCount ?: 0
+                val failed = outcome?.results?.count { it.error != null } ?: 0
+                val added = outcome?.added ?: 0
                 val text = when {
+                    result.timedOut -> "Chưa kiểm tra được chương mới. Đã hết thời gian 60 giây. Hãy thử lại."
+                    outcome == null -> "Chưa kiểm tra được chương mới. Hãy thử lại."
+                    result.loginExpired -> "Cần đăng nhập lại NetTruyen"
                     fresh > 0 -> "$fresh truyện có chương mới"
-                    failed > 0 && netFailure -> "Chưa kiểm tra được chương mới. Hãy bật WARP rồi bấm Kiểm tra."
+                    failed > 0 && result.networkFailure ->
+                        "Chưa kiểm tra được chương mới. Hãy bật WARP rồi bấm Kiểm tra."
                     failed > 0 -> "Chưa kiểm tra được chương mới. Có $failed mục gặp lỗi nguồn."
                     else -> "Không có chương mới"
-                } + if (outcome.added > 0) " · Đã thêm ${outcome.added} truyện theo dõi" else ""
+                } + if (added > 0) " · Đã thêm $added truyện theo dõi" else ""
                 scanStatus = text
                 message = text
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                lastScanFailed = true
                 scanStatus = "Chưa kiểm tra được chương mới. Hãy thử lại."
                 message = scanStatus
             } finally {
@@ -167,8 +249,14 @@ private fun CollectionRoot(app: CollectionApp) {
         }
     }
 
+    fun maybeAutoCheck() {
+        if (scanRunning) return
+        val last = app.settings.settings.value.lastBackgroundCheckAt
+        if (ReminderPolicy.shouldCheckOnOpen(last, System.currentTimeMillis())) runScan()
+    }
+
     fun openReader(item: CollectionItem) {
-        if (readerOpening || scanRunning) return
+        if (readerOpening) return
         readerOpening = true
         scope.launch {
             try {
@@ -186,10 +274,41 @@ private fun CollectionRoot(app: CollectionApp) {
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = Build.VERSION.SDK_INT < 33 ||
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                maybeAutoCheck()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(items) {
+        if (items != null) maybeAutoCheck()
+    }
+    LaunchedEffect(navigationRequest, items) {
+        val request = navigationRequest ?: return@LaunchedEffect
+        if (request.readerId != null && items == null) return@LaunchedEffect
+        if (request.checkNow) runScan()
+        if (request.openNewFilter) requestedFilter = "NEW"
+        val targetId = request.readerId
+        if (targetId != null) {
+            val target = items?.firstOrNull { it.id == targetId }
+            if (target != null) openReader(target)
+        }
+        onNavigationConsumed()
+    }
+
     val visibleStatus = when {
         readerOpening -> "Đang mở chương…"
-        scanRunning && scanStatus.isNullOrBlank() -> "Đang kiểm tra…"
         else -> scanStatus
+    }
+    val showRetry = lastScanFailed && !scanRunning
+    val openWarp = {
+        if (!openWarpApp(context)) message = "Không tìm thấy ứng dụng WARP trên máy"
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -202,17 +321,26 @@ private fun CollectionRoot(app: CollectionApp) {
                 onCheckNow = { runScan() },
                 onOpenSettings = { destinationName = Destination.SETTINGS.name },
                 onRead = { openReader(it) },
-                onDetail = { selectedId = it.id }
+                onDetail = { selectedId = it.id },
+                requestedFilter = requestedFilter,
+                onFilterRequestHandled = { requestedFilter = null },
+                showFailureActions = showRetry,
+                canOpenWarp = warpInstalled,
+                onOpenWarp = openWarp,
+                onRetry = { runScan() }
             )
 
             Destination.SETTINGS -> SettingsScreen(
                 settings = settings,
                 cacheBytes = cacheBytes,
                 loggedInNetTruyen = loggedInNetTruyen,
+                hasNotificationPermission = hasNotificationPermission,
+                onRequestNotificationPermission = { showNotificationRationale = true },
                 onBack = { destinationName = Destination.MAIN.name },
                 onNotifications = { app.settings.setNotifications(it) },
                 onSetTime = { hour, minute ->
                     app.settings.setCheckTime(hour, minute)
+                    CheckScheduler.scheduleNext(context)
                     message = "Đã đặt giờ kiểm tra lúc %02d:%02d".format(hour, minute)
                 },
                 onImport = { openLauncher.launch(arrayOf("application/json", "text/plain")) },
@@ -267,22 +395,80 @@ private fun CollectionRoot(app: CollectionApp) {
                 } else {
                     MainScreen(
                         items = items,
-                        isRefreshing = false,
+                        isRefreshing = scanRunning,
                         scanStatus = visibleStatus,
                         onRefresh = { runScan() },
                         onCheckNow = { runScan() },
                         onOpenSettings = { destinationName = Destination.SETTINGS.name },
                         onRead = { openReader(it) },
-                        onDetail = { selectedId = it.id }
+                        onDetail = { selectedId = it.id },
+                        requestedFilter = requestedFilter,
+                        onFilterRequestHandled = { requestedFilter = null },
+                        showFailureActions = showRetry,
+                        canOpenWarp = warpInstalled,
+                        onOpenWarp = openWarp,
+                        onRetry = { runScan() }
                     )
                 }
             }
 
-            Destination.XIAOMI -> XiaomiGuideScreen(onBack = { destinationName = Destination.SETTINGS.name })
+            Destination.XIAOMI -> XiaomiGuideScreen(
+                lastBackgroundCheckAt = settings.lastBackgroundCheckAt,
+                onBack = { destinationName = Destination.SETTINGS.name },
+                onOpenAutoStart = {
+                    if (!openXiaomiAutoStart(context)) {
+                        message = "Không mở được cài đặt. Hãy mở Cài đặt điện thoại → Ứng dụng → Collection."
+                    }
+                },
+                onOpenBattery = {
+                    if (!openXiaomiBattery(context)) {
+                        message = "Không mở được cài đặt Pin. Hãy mở Cài đặt điện thoại → Ứng dụng → Collection."
+                    }
+                },
+                onSendTest = {
+                    message = if (NotificationPublisher.postTest(context)) {
+                        "Đã gửi thông báo thử"
+                    } else {
+                        "Chưa gửi được thông báo thử. Hãy kiểm tra quyền thông báo."
+                    }
+                }
+            )
         }
         SnackbarHost(
             hostState = hostState,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+        )
+    }
+
+    if (showNotificationRationale) {
+        AlertDialog(
+            onDismissRequest = { showNotificationRationale = false },
+            title = { Text("Bật thông báo?") },
+            text = {
+                Text(
+                    "Collection cần quyền gửi thông báo để báo chương mới và nhắc bạn kiểm tra khi ứng dụng đang đóng. " +
+                        "Bạn có thể từ chối; ứng dụng vẫn dùng bình thường. Hãy chọn Cho phép ở hộp thoại tiếp theo."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNotificationRationale = false
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            message = "Hãy bật thông báo trong Cài đặt hệ thống nếu đang tắt."
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Tiếp tục") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showNotificationRationale = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Để sau") }
+            }
         )
     }
 

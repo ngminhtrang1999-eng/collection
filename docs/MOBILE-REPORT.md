@@ -8,8 +8,8 @@
 | --- | --- | --- | --- |
 | M1 | Đạt | `6ca85e1ec567f52b42c1b8e43a7a6d62e0b1164c` | `testDebugUnitTest lintDebug assembleDebug` đạt |
 | M2 | Đạt | `486693b812109098b31c70f6a2ed1c9df237e909` | `testDebugUnitTest lintDebug assembleDebug` đạt |
-| M3 | Đạt | điền khi chốt tổng hợp cuối | `testDebugUnitTest lintDebug assembleDebug` đạt |
-| M4 | Chưa bắt đầu | — | — |
+| M3 | Đạt | `57861ca9c4eeb7d1eb94854aa772a962088d88aa` | `testDebugUnitTest lintDebug assembleDebug` đạt |
+| M4 | Đạt | điền khi chốt tổng hợp cuối | `testDebugUnitTest lintDebug assembleRelease` đạt; APK release 1.801.698 byte ≤ 8 MB |
 | M5 | Chưa bắt đầu | — | — |
 
 ## M1 — Khung app, dữ liệu, nhập file
@@ -123,3 +123,50 @@ BUILD SUCCESSFUL
 - Bản Android không cài AniList/nguồn phim vì đặc tả Android chỉ yêu cầu NetTruyen, TruyenQQ, NovelFull; mục không có `source_url` không được quét tự động. Các mục nhập từ PC vẫn giữ nguyên và xem chi tiết được.
 - Cookie được giữ bền vững chỉ ở dạng mã hoá Keystore; CookieManager của WebView bị xoá sau khi lưu và khi rời màn, rồi nạp lại trong bộ nhớ khi đọc. Cách này chặt hơn yêu cầu tối thiểu và không làm mất đăng nhập vì OkHttp đọc bản mã hoá.
 - WebView đặt `LOAD_NO_CACHE` và gọi `clearCache(true)` khi destroy; OkHttp không gắn cache đĩa. Không có ảnh trang truyện nào được app chủ động lưu; WebView vẫn có thể có bộ nhớ đệm tạm thời trong phiên đọc do hệ thống quyết định, nhưng bị xoá khi rời màn.
+
+## M4 — Kiểm tra 1 lần/ngày và thông báo
+
+### Đã làm
+
+- **Lịch kiểm tra:** một `OneTimeWorkRequest` duy nhất theo tên `collection_daily_check`, `ExistingWorkPolicy.REPLACE`, ràng buộc có mạng và pin không yếu. Mặc định hẹn 12:00 trưa kế tiếp theo múi giờ địa phương; nếu người dùng đổi giờ kiểm tra trong Cài đặt thì lần hẹn kế tiếp dùng đúng giờ/phút đã chọn. `CheckWorker` chạy xong — kể cả khi lỗi — luôn tự hẹn lượt kế, trả `Result.success()` nên WorkManager không retry ngầm. Có `TimeChangeReceiver` nội bộ chỉ nghe `TIME_SET`/`TIMEZONE_CHANGED` để tính lại lần hẹn. Không dùng `AlarmManager` chính xác, không tự giữ wakelock, không có foreground service.
+- **Mở app/kéo làm mới:** sau mỗi lần kiểm tra lưu mốc `lastBackgroundCheckAt`; khi Activity `ON_RESUME` hoặc danh sách tải xong, chỉ tự kiểm tra nếu chưa từng kiểm tra hoặc lần trước đã quá 30 phút. Kéo làm mới và nút **Kiểm tra chương mới** ở màn chính gọi cùng luồng `CheckCoordinator`. Mọi lối kiểm tra có chung hạn `withTimeout(60_000)`; không thử lại ngầm khi lỗi.
+- **Kết quả thủ công:** khi đang kiểm tra hiện tiến độ `Đang kiểm tra x/y…`; xong hiện đúng dạng `3 truyện có chương mới` / `Không có chương mới` (có ghi chú thêm nếu thêm được truyện theo dõi mới). Khi không vào được NetTruyen, câu báo WARP xuất hiện kèm nút **Thử lại**; nút **Mở WARP** chỉ hiện khi máy đã cài gói `com.cloudflare.onedotonedotonedotone` (khai báo trong `<queries>`), bấm mới mở app WARP, Collection không tự bật WARP.
+- **Luật thông báo chương mới (thuần Kotlin):** chỉ xét trạng thái Đang xem/Dự định, `muted = 0`, chưa xoá và `latest > max(notified_latest, current)`. Tối đa 5 thông báo riêng, mỗi thông báo có tên truyện, dòng `Chương mới: 121 → 123 (bạn đang ở 120)`, nút **Đọc tiếp** mở thẳng trình đọc, bìa nhỏ giải mã tối đa 128×192. Quá 5 truyện có thêm thông báo tóm tắt nhóm **“Có chương mới ở 12 truyện”**, chạm tóm tắt mở bộ lọc Chương mới. Các thông báo nằm trong một nhóm; chỉ ghi `notified_latest` sau khi đăng nhóm thành công nên hai lượt liên tiếp không báo trùng.
+- **Nhắc kiểm tra:** kênh riêng `check_reminders` (“Nhắc kiểm tra”, mức mặc định, có thể tắt riêng trong cài đặt hệ thống) và kênh `new_chapters` (“Chương mới”, mức mặc định). Khi lượt kiểm tra không sạch, gửi đúng một thông báo nhắc mỗi ngày theo ngày địa phương: lỗi mạng dùng tiêu đề **“Chưa kiểm tra được chương mới”**, nội dung **“Bật WARP rồi bấm Kiểm tra”**, nút **Kiểm tra** mở app và kiểm tra ngay; hết đăng nhập dùng cùng kênh nhắc với “Cần đăng nhập lại NetTruyen”. Không gửi khi app đang foreground. Khi kiểm tra sạch, tự `cancel` thông báo nhắc; mốc đã nhắc trong ngày vẫn giữ để tổng cộng không quá 1 nhắc/ngày. Lỗi chung không phải mạng cũng có câu nhắc riêng, không bịa “không có chương mới”.
+- **Android 13+:** khai báo `POST_NOTIFICATIONS`; app **không xin ngay khi mở lần đầu**. Cài đặt có dòng trạng thái quyền và nút **Bật quyền thông báo**; bấm mới mở hộp thoại giải thích vì sao cần quyền, sau khi người dùng chọn **Tiếp tục** mới gọi hộp thoại quyền hệ thống. Từ chối vẫn dùng app bình thường; app kiểm tra lại quyền khi `ON_RESUME`.
+- **Hướng dẫn Xiaomi/HyperOS:** nút mở Activity Tự khởi chạy MIUI và Activity cấu hình pin ẩn; nếu không mở được thì fallback sang trang thông tin ứng dụng (`ACTION_APPLICATION_DETAILS_SETTINGS`). Màn có dòng **“Lần kiểm tra nền gần nhất: …”** và nút **Gửi thông báo thử** dùng kênh nhắc kiểm tra.
+- **Giảm kích thước/đúng ràng buộc:** bật R8 + `shrinkResources` cho release; `Manifest` của WorkManager khai báo sẵn `SystemForegroundService` và quyền `FOREGROUND_SERVICE` dù app không dùng, nên đã loại hai mục đó bằng `tools:node="remove"` để không có foreground service. Giữ `WAKE_LOCK` vì WorkManager dùng nội bộ trong thời gian thực thi công việc của nó (app không tự xin/giữ wakelock). `RECEIVE_BOOT_COMPLETED` chỉ phục vụ receiver khởi động lại của chính WorkManager; ngoài WorkManager không có receiver nào chạy lúc khởi động.
+- **Quyền trong manifest release tại M4 và lý do:**
+  - `android.permission.INTERNET`: tải danh sách/trang truyện, tìm chương sau, bìa từ nguồn.
+  - `android.permission.POST_NOTIFICATIONS`: xin phép gửi thông báo trên Android 13+ sau khi giải thích.
+  - `android.permission.WAKE_LOCK`: WorkManager giữ ngắn hạn trong lúc thực thi công việc; Collection không gọi API wakelock nào.
+  - `android.permission.ACCESS_NETWORK_STATE`: ràng buộc “có mạng” của WorkManager.
+  - `android.permission.RECEIVE_BOOT_COMPLETED`: để receiver `RescheduleReceiver` của WorkManager khôi phục lịch sau khi khởi động máy.
+  - `com.collection.tracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`: quyền chữ ký nội bộ của AndroidX để bảo vệ receiver động không xuất ra ngoài.
+  - Đã loại `FOREGROUND_SERVICE`; APK release không còn khai báo `SystemForegroundService`.
+- **Thử nghiệm tự động M4:** thêm 12 unit test (tổng 53): lọc đúng ứng viên thông báo, nội dung dòng có chương lẻ, 5 thông báo riêng + tóm tắt 12 truyện, không báo trùng sau khi ghi `notified_latest`, mốc bắt đầu khi `notified_latest` trống, tính 12:00 trước/sau/đúng 12:00, đổi múi giờ, đổi giờ tùy chọn, chỉ nhắc một lần/ngày, không hẹn thử ngắn, gỡ nhắc khi thành công, câu nhắc WARP/đăng nhập, ngưỡng tự kiểm tra 30 phút.
+
+### Lệnh đã chạy và kết quả thật
+
+```text
+.\gradlew.bat --no-daemon testDebugUnitTest lintDebug assembleRelease
+BUILD SUCCESSFUL
+```
+
+- Các lần chạy M4: lần đầu lỗi biên dịch thiếu import `dp` trong `MainActivity.kt`; lần sau một test mới kỳ vọng nhầm 10:00 thay vì 12:00 cho mốc 09:59:59 (đã sửa kỳ vọng test mới). Sau khi loại foreground service thừa và bổ sung lịch theo giờ tùy chọn, đã chạy lại toàn bộ cổng và đạt.
+- Kết quả đạt: **53 test, 0 lỗi, 0 bỏ qua**. Lint: **12 cảnh báo, 0 lỗi** (8 gợi ý phiên bản thư viện, 4 `ApplySharedPref` có chủ ý cho kho bí mật).
+- **APK release thật:** `android/app/build/outputs/apk/release/app-release.apk`, **1.801.698 byte** (khoảng 1,72 MiB), đạt ngân sách ≤ 8 MB. R8 minify và resource shrink đều bật.
+- `apksigner verify --print-certs` trả mã 0, chữ ký APK Signature Scheme v2 hợp lệ; chứng thư là **Android Debug** (`C=US, O=Android, CN=Android Debug`), tức bản release tạm ký bằng khoá debug đúng như đề bài, không phải khoá phát hành thật. Không có tệp `.jks` nào được tạo/commit.
+
+### Những gì chưa kiểm tra được
+
+- Chưa chạy WorkManager, kênh thông báo, quyền Android 13, deep link từ thông báo, nhắc một lần/ngày hay Activity Xiaomi/HyperOS trên điện thoại thật/emulator. Các quy tắc thời gian, thông báo, nhắc đã có unit test thuần; phần Android mới được biên dịch, R8 và lint.
+- Chưa kiểm tra độ trễ thực tế của WorkManager/Doze trên Redmi 14C, chưa kiểm tra trang cài đặt Tự khởi chạy/pin có sẵn trên HyperOS hay không; mã đã có fallback trang thông tin ứng dụng.
+- Chưa kiểm tra hiển thị nhóm thông báo và ảnh bìa nhỏ bằng mắt trên thiết bị; chưa kiểm tra hành vi từ chối quyền rồi bật lại trong hệ thống.
+
+### Chỗ khác đề bài và lý do
+
+- Ngoài 12:00 mặc định, lịch dùng `checkHour/checkMinute` đã chọn trong Cài đặt để “đổi giờ trong cài đặt thì hẹn lại đúng”; khi chưa đổi thì giữ đúng 12:00.
+- Mốc “Lần kiểm tra nền gần nhất” được cập nhật cho cả lượt kiểm tra thủ công/mở app (cùng một bộ đếm 30 phút), không chỉ Worker nền; nhãn giữ theo đề bài.
+- Ghi `notified_latest` cho mọi mục trong bản kế hoạch sau khi nhóm 5 thông báo + tóm tắt đã đăng thành công (không chỉ 5 mục đầu) để tóm tắt và lần chạy sau nhất quán, không nhắc lại các mục đã nằm trong tóm tắt.
+- Không gửi thông báo chương mới/nhắc khi app đang foreground; kết quả kiểm tra vẫn hiện trong app. Khi app foreground không đánh dấu đã báo (trừ khi chính thông báo được đăng thành công).
