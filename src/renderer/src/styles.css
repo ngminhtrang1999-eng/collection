@@ -439,6 +439,33 @@ body {
   font-weight: 600;
   margin-bottom: 8px;
 }
+.cookie-guide {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.cookie-guide p {
+  margin: 0 0 8px;
+}
+.cookie-guide ol {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+.cookie-guide li {
+  margin-bottom: 8px;
+}
+.cookie-guide textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  color: var(--text);
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  font: inherit;
+  margin-bottom: 8px;
+}
 .divider {
   text-align: center;
   color: var(--muted);

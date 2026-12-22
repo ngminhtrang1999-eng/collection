@@ -200,7 +200,9 @@ export default function App(): JSX.Element {
   const onSynced = useCallback(async () => {
     setAdding(false)
     await reload()
-  }, [reload])
+    // đồng bộ chỉ đẩy số chương tiến lên; lượt kiểm tra mới sửa được số sai đang quá cao
+    await refreshAll(true)
+  }, [reload, refreshAll])
 
   const doExport = async (): Promise<void> => {
     const r = await window.api.exportData()

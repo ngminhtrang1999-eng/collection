@@ -212,13 +212,7 @@ export function registerIpc(applyAutostart: AutostartFn): void {
   ipcMain.handle('ntStatus', () => nt.status())
 
   ipcMain.handle('ntSetCookie', async (_e, raw: string) => {
-    try {
-      const count = await nt.saveCookieRaw(raw)
-      const s = await nt.status()
-      return { ok: s.loggedIn, count }
-    } catch {
-      return { ok: false, count: 0 }
-    }
+    return nt.saveCookieRaw(String(raw))
   })
 
   ipcMain.handle('ntSignOut', async () => {

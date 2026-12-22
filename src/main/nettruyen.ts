@@ -1,8 +1,11 @@
-import { BrowserWindow, safeStorage, session } from 'electron'
+import { join } from 'node:path'
+import { app, BrowserWindow, dialog, safeStorage, session } from 'electron'
 import type { Session } from 'electron'
 import * as cheerio from 'cheerio'
 import * as db from './db'
 import { fetchImageNode } from './browser'
+import { findEdge, needsRealBrowser, openEdge, readEdgeCookies, removeProfile } from './edge-login'
+import { parsePastedCookie } from './nt-cookie'
 import { sameSite } from './parse'
 import { syncPatch } from './sync-policy'
 import { SourceError, toSourceError } from './source-error'
@@ -129,34 +132,36 @@ export async function changeAddress(input: string): Promise<NetTruyenAddressChan
 // cookies
 // ---------------------------------------------------------------------------
 
-/** Parse a raw cookie header — plain `a=1; b=2` or a whole `Copy as cURL` blob. */
-export function parseCookiePairs(raw: string): [string, string][] {
-  let s = raw.trim()
-  const hit = s.match(/cookie:\s*([^'"\r\n]+)/i)
-  if (hit) s = hit[1]
-  s = s.replace(/^['"]|['"]$/g, '')
-  const out: [string, string][] = []
-  for (const part of s.split(';')) {
-    const idx = part.indexOf('=')
-    if (idx <= 0) continue
-    const name = part.slice(0, idx).trim()
-    const value = part.slice(idx + 1).trim()
-    if (name) out.push([name, value])
+/** Kiểm tra cookie người dùng dán rồi mới lưu, để chuỗi sai không ghi đè phiên đang dùng. */
+export async function saveCookieRaw(raw: string): Promise<{ ok: boolean; count: number; error?: string }> {
+  const fail = (error: string): { ok: boolean; count: number; error: string } => ({
+    ok: false,
+    count: 0,
+    error
+  })
+  const { pairs, host } = parsePastedCookie(raw)
+  const { host: site, protocol } = new URL(ntHost())
+  if (host && !sameSite(`${protocol}//${host}/`, ntHost())) {
+    return fail(`Bạn đã chép nhầm yêu cầu của ${host}. Hãy chép dòng ComicFollowed.aspx của ${site}.`)
   }
-  return out
-}
-
-/** Store a manually pasted cookie header so later syncs work without a login window. */
-export async function saveCookieRaw(raw: string): Promise<number> {
-  const pairs = parseCookiePairs(raw)
-  if (!pairs.length) throw new Error('Không tìm thấy cookie nào trong chuỗi đã dán')
+  if (!pairs.length) return fail('Không thấy cookie trong đoạn vừa dán. Hãy làm lại từ bước 2.')
+  const header = pairs.map(([n, v]) => `${n}=${v}`).join('; ')
+  try {
+    const r = await httpGet(FOLLOWED_PATH, header)
+    if (r.status !== 200 || !/comic-name|comics-followed/.test(r.body)) {
+      return fail(`Cookie chưa đăng nhập hoặc đã hết hạn. Hãy đăng nhập ${site} trong trình duyệt rồi chép lại.`)
+    }
+  } catch (e) {
+    return fail(`Chưa kiểm tra được cookie: ${toSourceError(e).message}`)
+  }
   for (const [name, value] of pairs) {
     await ntSession()
-      .cookies.set({ url: `${ntHost()}/`, name, value, path: '/', secure: true })
+      .cookies.set({ url: `${ntHost()}/`, name, value, path: '/', secure: ntHost().startsWith('https:') })
       .catch(() => undefined)
   }
-  saveCookie(pairs.map(([n, v]) => `${n}=${v}`).join('; '))
-  return pairs.length
+  saveCookie(header)
+  invalidateFollowedCache()
+  return { ok: true, count: pairs.length }
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +390,7 @@ async function fetchFollowed(cookie: string | null): Promise<FollowedComic[]> {
 // ---------------------------------------------------------------------------
 
 let loginWin: BrowserWindow | null = null
+let edgeOpen = false
 
 async function verifyLogin(cookie: string): Promise<boolean> {
   try {
@@ -392,6 +398,36 @@ async function verifyLogin(cookie: string): Promise<boolean> {
     return r.status === 200 && /comic-name|comics-followed/.test(r.body)
   } catch {
     return false
+  }
+}
+
+/** Google từ chối cửa sổ nhúng: đăng nhập bằng Edge thật rồi lấy phiên NetTruyen về app. */
+async function loginWithEdge(exe: string, start: string): Promise<{ ok: boolean; error?: string }> {
+  const host = ntHost()
+  const dir = join(app.getPath('userData'), 'edge-login')
+  edgeOpen = true
+  try {
+    await openEdge(exe, dir, start)
+    const cookies = await readEdgeCookies(exe, dir, host)
+    const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+    // địa chỉ bị đổi trong lúc chờ thì phiên này không còn đúng chỗ
+    if (host !== ntHost() || !header || !(await verifyLogin(header))) {
+      return { ok: false, error: 'Chưa đăng nhập xong trong Edge. Hãy thử lại.' }
+    }
+    for (const { name, value } of cookies) {
+      await ntSession()
+        .cookies.set({ url: `${host}/`, name, value, path: '/', httpOnly: true })
+        .catch(() => undefined)
+    }
+    saveCookie(header)
+    return { ok: true }
+  } catch (e) {
+    console.warn('edge login failed:', e instanceof Error ? e.message : 'unknown')
+    return { ok: false, error: 'Không lấy được phiên đăng nhập từ Edge. Hãy thử lại.' }
+  } finally {
+    // hồ sơ này có cả phiên Google: không giữ lại trên máy
+    await removeProfile(dir)
+    edgeOpen = false
   }
 }
 
@@ -404,6 +440,9 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
   if (loginWin && !loginWin.isDestroyed()) {
     loginWin.focus()
     return { ok: false, error: 'Cửa sổ đăng nhập NetTruyen đang mở' }
+  }
+  if (edgeOpen) {
+    return { ok: false, error: 'Edge đang mở để đăng nhập. Đăng nhập xong hãy đóng cửa sổ Edge đó.' }
   }
   const pre = await activeCookie()
   if (pre && (await verifyLogin(pre))) return { ok: true }
@@ -435,12 +474,53 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
   loginWin = win
   win.webContents.setUserAgent(UA)
   // log in inside this window — no popups, nothing else may open a webContents
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  let useEdge: string | null = null
+  // liên kết của NetTruyen đã dẫn tới Google: mở lại đúng nó trong Edge
+  let entry = `${ntHost()}/Secure/Login.aspx`
+  let asking = false
+  const askEdge = async (): Promise<void> => {
+    if (asking || win.isDestroyed()) return
+    asking = true
+    const exe = findEdge()
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'info',
+      title: 'Đăng nhập bằng Google',
+      message: exe
+        ? 'Google không cho đăng nhập trong app. Mở Edge để đăng nhập?'
+        : 'Google không cho đăng nhập trong app. Hãy đăng nhập bằng email và mật khẩu.',
+      detail: exe
+        ? 'Chọn tài khoản Google trong cửa sổ Edge sắp mở. Khi thấy đã đăng nhập NetTruyen thì đóng cửa sổ đó, app sẽ tự làm tiếp.'
+        : undefined,
+      buttons: exe ? ['Mở Edge', 'Để sau'] : ['Đã hiểu'],
+      cancelId: exe ? 1 : 0,
+      noLink: true
+    })
+    asking = false
+    if (exe && response === 0) useEdge = exe
+  }
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (needsRealBrowser(url)) void askEdge()
+    return { action: 'deny' }
+  })
+  const guard = (e: Electron.Event, url: string): void => {
+    if (!needsRealBrowser(url)) {
+      if (sameSite(url, ntHost())) entry = url
+      return
+    }
+    e.preventDefault()
+    void askEdge()
+  }
+  win.webContents.on('will-navigate', guard)
+  win.webContents.on('will-redirect', guard)
   await win.loadURL(`${ntHost()}/Secure/Login.aspx`).catch(() => undefined)
 
   const deadline = Date.now() + 5 * 60 * 1000
   try {
     while (Date.now() < deadline) {
+      if (useEdge) {
+        win.destroy()
+        return await loginWithEdge(useEdge, entry)
+      }
       if (win.isDestroyed()) return { ok: false, error: 'Đã huỷ đăng nhập' }
       const header = await jarCookieHeader()
       if (header && (await verifyLogin(header))) {
@@ -517,6 +597,8 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
     if (String(e).includes('NOT_LOGGED_IN')) return { ...empty, needLogin: true }
     return { ...empty, error: e instanceof SourceError ? e.message : String(e) }
   }
+  // lượt kiểm tra ngay sau đó dùng lại danh sách này, không tải thêm lần nữa
+  cacheFollowed(comics)
   if (!comics.length) return { ...empty, ok: true }
 
   // Gồm cả dấu vết xoá: mục đã xoá không được quét danh sách theo dõi thêm lại âm thầm.
@@ -601,7 +683,10 @@ let followedCache: { at: number; map: Map<string, FollowedComic> } | null = null
 export async function followedMap(maxAgeMs = 90_000): Promise<Map<string, FollowedComic>> {
   if (followedCache && Date.now() - followedCache.at < maxAgeMs) return followedCache.map
   const cookie = await activeCookie()
-  const comics = await fetchFollowed(cookie)
+  return cacheFollowed(await fetchFollowed(cookie))
+}
+
+function cacheFollowed(comics: FollowedComic[]): Map<string, FollowedComic> {
   const map = new Map<string, FollowedComic>()
   for (const c of comics) map.set(norm(c.url), c)
   followedCache = { at: Date.now(), map }

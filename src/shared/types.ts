@@ -170,7 +170,7 @@ export interface CollectionAPI {
   ntAddress: () => Promise<NetTruyenAddress>
   ntChangeAddress: (input: string) => Promise<NetTruyenAddressChange>
   ntStatus: () => Promise<NetTruyenStatus>
-  ntSetCookie: (raw: string) => Promise<{ ok: boolean; count: number }>
+  ntSetCookie: (raw: string) => Promise<{ ok: boolean; count: number; error?: string }>
   ntSignOut: () => Promise<void>
   ntSync: () => Promise<NetTruyenSyncResult>
   // PC ↔ Android sync server

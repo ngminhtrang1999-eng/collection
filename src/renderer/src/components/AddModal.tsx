@@ -99,16 +99,27 @@ export default function AddModal({
     try {
       const r = await window.api.ntSetCookie(cookieRaw)
       if (!r.ok) {
-        toast('Cookie không hợp lệ hoặc đã hết hạn (kiểm tra lại n_user / .ASPXAUTH)', 'error')
+        toast(r.error ?? 'Không dùng được cookie này', 'error')
         return
       }
-      toast(`Đã lưu ${r.count} cookie — bấm "Đồng bộ truyện đã theo dõi"`, 'success')
       setNtOpen(false)
       setCookieRaw('')
-      const s = await window.api.ntStatus()
-      setNtWho(s.user ?? 'NetTruyen')
+      setNtWho('NetTruyen')
+    } catch (e) {
+      toast(errorText(e), 'error')
+      return
     } finally {
       setNtBusy(false)
+    }
+    await syncNettruyen()
+  }
+
+  const openFollowed = async (): Promise<void> => {
+    try {
+      const { host } = await window.api.ntAddress()
+      await window.api.openExternal(`${host}/Secure/ComicFollowed.aspx`)
+    } catch (e) {
+      toast(errorText(e), 'error')
     }
   }
 
@@ -218,7 +229,7 @@ export default function AddModal({
             <button
               className="btn ghost"
               onClick={() => setNtOpen((v) => !v)}
-              title="Dán cookie nếu không muốn đăng nhập trong app"
+              title="Dùng đăng nhập sẵn có trong trình duyệt của bạn"
             >
               {ntOpen ? 'Huỷ' : 'Dán cookie'}
             </button>
@@ -236,20 +247,48 @@ export default function AddModal({
             )}
           </div>
           {ntOpen && (
-            <div style={{ marginTop: 8 }}>
-              <div className="inline">
-                <input
-                  value={cookieRaw}
-                  placeholder="cookie: n_user=…; .ASPXAUTH=…   (hoặc dán nguyên cURL)"
-                  onChange={(e) => setCookieRaw(e.target.value)}
-                />
-                <button className="btn" onClick={useCookie} disabled={ntBusy}>
-                  Lưu
-                </button>
-              </div>
-              <p className="hint" style={{ marginTop: 6 }}>
-                Edge → F12 → Network → request <code>ComicFollowed.aspx</code> → chuột phải → Copy →
-                Copy as cURL → dán vào đây.
+            <div className="cookie-guide">
+              <p>Dùng khi bạn đã đăng nhập NetTruyen sẵn trong trình duyệt (Edge hoặc Chrome).</p>
+              <ol>
+                <li>
+                  <button className="btn" onClick={() => void openFollowed()}>
+                    Mở trang NetTruyen
+                  </button>{' '}
+                  Trang phải hiện danh sách truyện đang theo dõi. Nếu chưa, hãy đăng nhập ở đó trước.
+                </li>
+                <li>
+                  Bấm phím <b>F12</b>, chọn thẻ <b>Network</b> (Mạng), rồi bấm <b>F5</b> để tải lại
+                  trang.
+                </li>
+                <li>
+                  Trong danh sách vừa hiện, kéo lên đầu và bấm chuột phải vào dòng{' '}
+                  <b>ComicFollowed.aspx</b>.
+                </li>
+                <li>
+                  Chọn <b>Copy</b> (Sao chép), rồi chọn <b>Copy as cURL</b>. Kiểu bash hay cmd đều được.
+                </li>
+                <li>
+                  Bấm vào ô dưới đây, nhấn <b>Ctrl + V</b>, rồi bấm <b>Lưu và đồng bộ</b>.
+                </li>
+              </ol>
+              <textarea
+                value={cookieRaw}
+                rows={3}
+                spellCheck={false}
+                aria-label="Cookie NetTruyen"
+                placeholder="Dán vào đây"
+                onChange={(e) => setCookieRaw(e.target.value)}
+              />
+              <button
+                className="btn primary"
+                onClick={() => void useCookie()}
+                disabled={ntBusy || !cookieRaw.trim()}
+              >
+                {ntBusy ? 'Đang kiểm tra…' : 'Lưu và đồng bộ'}
+              </button>
+              <p className="hint warn">
+                Đoạn vừa chép có giá trị như mật khẩu. Chỉ dán vào đây, đừng gửi cho ai. Nếu bạn đăng
+                xuất NetTruyen trong trình duyệt, app cũng có thể mất đăng nhập.
               </p>
             </div>
           )}
