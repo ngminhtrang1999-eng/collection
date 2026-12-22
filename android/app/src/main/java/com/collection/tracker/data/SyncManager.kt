@@ -4,7 +4,6 @@ import android.content.Context
 import com.collection.tracker.CollectionApp
 import com.collection.tracker.core.sync.CommitResponse
 import com.collection.tracker.core.sync.SyncConnectOutcome
-import com.collection.tracker.core.sync.SyncCoverData
 import com.collection.tracker.core.sync.SyncCrypto
 import com.collection.tracker.core.sync.SyncItem
 import com.collection.tracker.core.sync.SyncItemSanitizer
@@ -16,6 +15,8 @@ import com.collection.tracker.core.sync.SyncTcpConnector
 import com.collection.tracker.core.sync.PairingInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -48,7 +49,8 @@ object SyncManager {
         confirmDeletions: suspend (Int) -> Boolean
     ): SyncAttemptOutcome? {
         val app = context.applicationContext as CollectionApp
-        if (!app.pairingStore.isPaired()) return null
+        val paired = withContext(Dispatchers.IO) { app.pairingStore.isPaired() }
+        if (!paired) return null
         val last = app.settings.settings.value.lastSyncCheckAt
         if (last != null && System.currentTimeMillis() - last < AUTO_SYNC_INTERVAL_MS) return null
         return syncNow(context, confirmDeletions)
@@ -94,35 +96,41 @@ object SyncManager {
         localItems: List<SyncItem>,
         confirmDeletions: suspend (Int) -> Boolean
     ): SyncAttemptOutcome {
-        var session = openSession(pairing)
+        // openSession phải nằm TRONG try: PC tắt trả Skipped, nếu ném ngoài try sẽ bị
+        // catch chung biến thành Failure và hiện thông báo, trái luật "bỏ qua lặng lẽ".
+        var session: SyncSession? = null
         try {
-            val preview = session.preview(localItems)
+            var current = openSession(pairing)
+            session = current
+            val preview = current.preview(localItems)
             val phonePreview = SyncMerge.mergeCollections(localItems, preview.items, false)
             val largestSideDeletions = maxOf(preview.newDeletions, phonePreview.newDeletions)
             var confirmed = false
             if (largestSideDeletions > 10) {
-                session.sendAbort()
-                session.close()
+                current.sendAbort()
+                current.close()
                 if (!confirmDeletions(largestSideDeletions)) return SyncAttemptOutcome.Declined
                 confirmed = true
-                session = openSession(pairing)
+                current = openSession(pairing)
+                session = current
             }
 
             while (true) {
-                when (val reply = session.commit(localItems, confirmed)) {
+                when (val reply = current.commit(localItems, confirmed)) {
                     is CommitResponse.Done -> {
-                        val outcome = applyDone(app, session, localItems, reply.items)
-                        session.sendBye()
+                        val outcome = applyDone(app, current, localItems, reply.items)
+                        current.sendBye()
                         return outcome
                     }
                     is CommitResponse.ConfirmRequired -> {
-                        session.close()
+                        current.close()
                         if (confirmed) {
                             return SyncAttemptOutcome.Failure("Máy tính vẫn yêu cầu xác nhận xoá. Hãy thử lại.")
                         }
                         if (!confirmDeletions(reply.newDeletions)) return SyncAttemptOutcome.Declined
                         confirmed = true
-                        session = openSession(pairing)
+                        current = openSession(pairing)
+                        session = current
                     }
                 }
             }
@@ -135,7 +143,7 @@ object SyncManager {
         } catch (e: Exception) {
             return SyncAttemptOutcome.Failure(friendlyError(e))
         } finally {
-            runCatching { session.close() }
+            runCatching { session?.close() }
         }
     }
 
@@ -157,12 +165,15 @@ object SyncManager {
             .filter { !it.coverUrl.isNullOrBlank() }
             .map { it.syncId }
             .toSet()
-        val covers = HashMap<String, SyncCoverData>()
+        // Ghi từng ảnh ra đĩa ngay, chỉ giữ đường dẫn trong RAM thay vì toàn bộ bytes.
+        val covers = HashMap<String, String?>()
         for (item in merged) {
+            currentCoroutineContext().ensureActive()
             if (item.deletedAt != null || item.syncId in existingCoverIds) continue
             try {
-                val cover = session.requestCover(item.syncId)
-                if (cover != null) covers[item.syncId] = cover
+                val cover = session.requestCover(item.syncId) ?: continue
+                val path = app.repository.storeSyncCover(cover.data, cover.mime)
+                if (path != null) covers[item.syncId] = path
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

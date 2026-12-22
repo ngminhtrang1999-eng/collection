@@ -1,6 +1,8 @@
 package com.collection.tracker.core
 
 import com.collection.tracker.core.source.FailReasons
+import com.collection.tracker.core.source.NettruyenAddress
+import com.collection.tracker.core.source.NettruyenAddressBook
 import com.collection.tracker.core.source.NettruyenSource
 import com.collection.tracker.core.source.SourceError
 import com.collection.tracker.core.source.SourceHttp
@@ -22,6 +24,14 @@ import java.util.concurrent.TimeUnit
 class NettruyenSourceTest {
     private lateinit var server: MockWebServer
     private lateinit var source: NettruyenSource
+    private lateinit var book: FakeBook
+
+    private class FakeBook(var value: NettruyenAddress) : NettruyenAddressBook {
+        override fun address() = value
+        override fun setDetected(origin: String?) {
+            value = value.copy(detected = origin)
+        }
+    }
 
     private fun client(): OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false)
@@ -34,7 +44,8 @@ class NettruyenSourceTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        source = NettruyenSource(SourceHttp(client()), server.url("/").toString().trimEnd('/'))
+        book = FakeBook(NettruyenAddress(server.url("/").toString().trimEnd('/')))
+        source = NettruyenSource(SourceHttp(client()), book)
     }
 
     @After
@@ -96,12 +107,14 @@ class NettruyenSourceTest {
     }
 
     @Test
-    fun noCookieFailsLoginWithoutAnyRequest() {
+    fun noCookieAsksOnceWithoutCookieThenNeedsLogin() {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/Secure/Login.aspx?ReturnUrl=x"))
         val error = runCatching { source.fetchFollowed(null) }.exceptionOrNull()
         assertTrue(error is SourceError)
         assertEquals(FailReasons.LOGIN, (error as SourceError).reason)
         assertEquals("Cần đăng nhập lại NetTruyen", error.message)
-        assertEquals(0, server.requestCount)
+        assertEquals(1, server.requestCount)
+        assertNull(server.takeRequest().getHeader("Cookie"))
     }
 
     @Test
@@ -144,11 +157,41 @@ class NettruyenSourceTest {
     }
 
     @Test
+    fun redirectToAnotherPageElsewhereIsBlockedAndNeverProposed() {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://chan.example/warning.html"))
+        val error = runCatching { source.fetchFollowed("session=test-only") }.exceptionOrNull() as SourceError
+        assertEquals(FailReasons.BLOCKED, error.reason)
+        assertNull(book.value.detected)
+    }
+
+    @Test
+    fun workingAddressClearsOldProposal() {
+        book.setDetected("https://other.example")
+        server.enqueue(MockResponse().setResponseCode(200).setBody(pageHtml(1, 1)))
+        source.fetchFollowed("session=test-only")
+        assertNull(book.value.detected)
+    }
+
+    @Test
+    fun probeAcceptsRealSiteWithoutCookieAndRejectsOthers() {
+        val origin = book.value.current
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/Secure/Login.aspx"))
+        assertEquals(origin, source.probe(origin))
+        assertNull(server.takeRequest().getHeader("Cookie"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("<h1>Trang khác</h1>"))
+        val error = runCatching { source.probe(origin) }.exceptionOrNull() as SourceError
+        assertEquals(FailReasons.UNKNOWN, error.reason)
+    }
+
+    @Test
     fun redirectToAnotherDomainIsMovedAndNotFollowed() {
-        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://other.example/truyen"))
+        server.enqueue(
+            MockResponse().setResponseCode(301).setHeader("Location", "https://other.example/Secure/ComicFollowed.aspx?page=1")
+        )
         val error = runCatching { source.fetchFollowed("session=test-only") }.exceptionOrNull() as SourceError
         assertEquals(FailReasons.MOVED, error.reason)
-        assertEquals("https://other.example/truyen", error.movedTo)
+        assertEquals("https://other.example/", error.movedTo)
+        assertEquals("https://other.example", book.value.detected)
         assertEquals(1, server.requestCount)
     }
 

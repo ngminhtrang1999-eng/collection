@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,14 +29,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.collection.tracker.core.progress.siteKey
 import com.collection.tracker.core.progress.sameSite
 import com.collection.tracker.core.source.AdBlockList
 import com.collection.tracker.core.source.DEFAULT_USER_AGENT
-import com.collection.tracker.core.source.NETTRUYEN_HOST
 import com.collection.tracker.core.source.NETTRUYEN_LOGIN_PATH
 import com.collection.tracker.core.source.hostOf
+import com.collection.tracker.core.source.movedOrigin
 import com.collection.tracker.security.SecretStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Người dùng tự đăng nhập trên trang NetTruyen; app không đọc mật khẩu.
@@ -45,24 +52,36 @@ import com.collection.tracker.security.SecretStore
 @Composable
 fun LoginScreen(
     secrets: SecretStore,
+    host: String,
+    onMoved: (String) -> Unit,
     onBack: () -> Unit,
     onLoggedIn: () -> Unit,
     onMessage: (String) -> Unit
 ) {
     val latestMessage by rememberUpdatedState(onMessage)
+    val latestMoved by rememberUpdatedState(onMoved)
     val latestLoggedIn by rememberUpdatedState(onLoggedIn)
     val holder = remember { arrayOfNulls<WebView>(1) }
-    val loginUrl = NETTRUYEN_HOST + NETTRUYEN_LOGIN_PATH
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val loginUrl = host + NETTRUYEN_LOGIN_PATH
 
     fun saveLoginIfPresent() {
         val manager = CookieManager.getInstance()
-        val cookie = manager.getCookie("$NETTRUYEN_HOST/").orEmpty().ifBlank { manager.getCookie(NETTRUYEN_HOST).orEmpty() }
+        val cookie = manager.getCookie("$host/").orEmpty().ifBlank { manager.getCookie(host).orEmpty() }
         if (cookie.isBlank()) {
             latestMessage("Chưa thấy phiên đăng nhập. Hãy đăng nhập trên trang rồi bấm lại.")
-        } else {
-            secrets.saveNettruyenCookie(cookie)
-            clearWebViewCookies()
-            latestLoggedIn()
+            return
+        }
+        // Keystore + commit() là IO, không chạy trên main thread; báo lỗi nếu không lưu được.
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { secrets.saveNettruyenCookie(cookie) }
+            if (saved) {
+                clearWebViewCookies()
+                latestLoggedIn()
+            } else {
+                latestMessage("Không lưu được đăng nhập vào kho bảo mật của máy. Hãy thử lại.")
+            }
         }
     }
 
@@ -80,9 +99,23 @@ fun LoginScreen(
         }
     }
 
+    // App vào nền khi màn đăng nhập mở: pause WebView để JS/timer trang không ngốn pin.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> holder[0]?.onPause()
+                Lifecycle.Event.ON_RESUME -> holder[0]?.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     Box(Modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            // chừa chỗ cho thanh trên để không che đầu trang đăng nhập
+            modifier = Modifier.fillMaxSize().padding(top = 56.dp),
             factory = { context ->
                 WebView(context).apply {
                     holder[0] = this
@@ -114,7 +147,13 @@ fun LoginScreen(
                             if (scheme != "http" && scheme != "https") return true
                             if (AdBlockList.isAdHost(request.url.host.orEmpty())) return true
                             val targetHost = hostOf(target)
-                            if (targetHost != hostOf(NETTRUYEN_HOST) && !request.hasGesture()) return true
+                            // trang chuyển tên miền: quay ra hỏi đổi địa chỉ, không đăng nhập ở nơi chưa đồng ý
+                            val moved = if (request.isRedirect) movedOrigin(loginUrl, target) else null
+                            if (moved != null) {
+                                latestMoved(moved)
+                                return true
+                            }
+                            if (targetHost != hostOf(host) && !request.hasGesture()) return true
                             return false
                         }
 

@@ -1,6 +1,7 @@
 package com.collection.tracker.core.progress
 
 import java.net.URI
+import java.net.URLDecoder
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -9,28 +10,33 @@ import kotlin.math.min
 fun nextProgress(current: Double, latest: Double): Double =
     min(latest, floor(current) + 1.0)
 
+private const val WS = """[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]"""
 private val CHAPTER_NUM_RE = Regex(
-    """(?<![\p{L}])(?:chapter|chap|episode|tập|tap|chương|chuong|ep|ch)\s*[:.#_-]?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:[.,](\d{1,3}))?(?!\d)""",
-    RegexOption.IGNORE_CASE
+    """(?iu)(?<![\p{L}])(?:chapter|chap|episode|tập|tap|chương|chuong|ep|ch)$WS*[:.#_-]?$WS*(\d{1,3}(?:,\d{3})+|\d+)(?:[.,](\d{1,3}))?(?!\d)"""
 )
 
 /** Số chương trong URL; 0 nếu không tìm thấy. Cùng hình dạng số với PC. */
 fun chapterNumFromUrl(url: String): Double {
-    val path = try {
+    val rawPath = try {
         URI(url).path ?: url
     } catch (_: Exception) {
         url
     }
-    val match = CHAPTER_NUM_RE.find(path)
-    if (match != null) {
+    val path = try {
+        URLDecoder.decode(rawPath, "UTF-8")
+    } catch (_: Exception) {
+        rawPath
+    }
+    // PC lặp mọi match tới khi gặp số > 0, không chỉ match đầu.
+    for (match in CHAPTER_NUM_RE.findAll(path)) {
         val whole = match.groupValues[1].replace(",", "")
         val fraction = match.groups[2]?.value
         val number = if (fraction != null) "$whole.$fraction".toDoubleOrNull() else whole.toLongOrNull()?.toDouble()
-        return number ?: 0.0
+        if (number != null && number > 0.0) return number
     }
     val last = path.split('/', '?', '#').lastOrNull { it.isNotBlank() }
         ?.replace(Regex("\\.html?$", RegexOption.IGNORE_CASE), "").orEmpty()
-    if (!Regex("""^\d{1,5}(?:[.,]\d{1,3})?$""").matches(last)) return 0.0
+    if (!Regex("""^\d+(?:[.,]\d+)?$""").matches(last)) return 0.0
     val grouped = Regex("""^\d{1,3}(?:,\d{3})+$""").matches(last)
     val normalised = if (grouped) last.replace(",", "") else last.replace(',', '.')
     return normalised.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0

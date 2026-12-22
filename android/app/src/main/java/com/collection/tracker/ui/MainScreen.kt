@@ -21,11 +21,14 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -43,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.collection.tracker.core.model.CollectionItem
 import com.collection.tracker.core.query.CollectionFilter
+import com.collection.tracker.core.source.NettruyenMove
+import com.collection.tracker.core.source.displayHost
 import com.collection.tracker.core.query.CollectionSort
 import com.collection.tracker.core.query.ItemQuery
 import com.collection.tracker.core.text.lastUpdatedText
@@ -64,11 +69,16 @@ fun MainScreen(
     showFailureActions: Boolean = false,
     canOpenWarp: Boolean = false,
     onOpenWarp: () -> Unit = {},
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    move: NettruyenMove? = null,
+    changingAddress: Boolean = false,
+    onAcceptMove: () -> Unit = {},
+    onMoveLater: () -> Unit = {}
 ) {
     var filterName by rememberSaveable { mutableStateOf(CollectionFilter.ALL.name) }
     var sortName by rememberSaveable { mutableStateOf(CollectionSort.UPDATED.name) }
     var query by rememberSaveable { mutableStateOf("") }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     val filter = runCatching { CollectionFilter.valueOf(filterName) }.getOrDefault(CollectionFilter.ALL)
     val sort = runCatching { CollectionSort.valueOf(sortName) }.getOrDefault(CollectionSort.UPDATED)
     val gridState = rememberLazyGridState()
@@ -81,7 +91,7 @@ fun MainScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -113,7 +123,11 @@ fun MainScreen(
                     color = MaterialTheme.colorScheme.secondary
                 )
             }
-            if (showFailureActions) {
+            if (move != null) {
+                Spacer(Modifier.height(8.dp))
+                MoveCard(move, changingAddress, onAcceptMove, onMoveLater)
+            }
+            if (showFailureActions && move == null) {
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (canOpenWarp) {
@@ -135,18 +149,16 @@ fun MainScreen(
             val visible = remember(items, filter, query, sort) {
                 ItemQuery.filteredAndSorted(items, filter, query, sort)
             }
-            val lastUpdated = remember(items) {
-                items.mapNotNull { it.lastChecked ?: it.updatedAt }.maxOrNull()
-            }
-            val errors = remember(items) {
-                items.mapNotNull { item ->
+            val errors = remember(items, move != null) {
+                // thẻ đổi địa chỉ đã nói rõ, không lặp lại cho từng truyện
+                items.filterNot { move != null && it.checkReason == "moved" }.mapNotNull { item ->
                     sourceErrorText(item.checkReason, item.checkError, item.sourceUrl)?.let { "${item.title}: $it" }
                 }
             }
 
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Text(
-                    text = lastUpdatedText(items.mapNotNull { it.lastChecked }.maxOrNull(), lastUpdated),
+                    text = lastUpdatedText(items.mapNotNull { it.lastChecked }.maxOrNull(), null),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -166,16 +178,6 @@ fun MainScreen(
                             selected = option == filter,
                             onClick = { filterName = option.name },
                             label = { Text(option.label) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    lazyRowItems(CollectionSort.entries) { option ->
-                        FilterChip(
-                            selected = option == sort,
-                            onClick = { sortName = option.name },
-                            label = { Text("Sắp xếp: ${option.label}") },
                             modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
@@ -210,12 +212,34 @@ fun MainScreen(
                         )
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(
-                            text = "${filter.label} · ${visible.size} mục",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${filter.label} · ${visible.size} mục",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Box {
+                                TextButton(
+                                    onClick = { sortMenuOpen = true },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Xếp: ${sort.label}") }
+                                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                                    CollectionSort.entries.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(option.label) },
+                                            onClick = {
+                                                sortName = option.name
+                                                sortMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (visible.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -267,6 +291,43 @@ fun MainScreen(
                     CircularProgressIndicator()
                     Spacer(Modifier.height(12.dp))
                     Text("Đang tải bộ sưu tập…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/** NetTruyen đổi tên miền: hỏi trước, đồng ý mới đổi liên kết rồi đăng nhập ở địa chỉ mới. */
+@Composable
+private fun MoveCard(move: NettruyenMove, busy: Boolean, onAccept: () -> Unit, onLater: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = MaterialTheme.shapes.large
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                "NetTruyen đã chuyển sang ${displayHost(move.to)}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (move.count > 0) {
+                    "Đổi địa chỉ của ${move.count} truyện? Tiến độ đọc giữ nguyên, bạn cần đăng nhập lại ở địa chỉ mới."
+                } else {
+                    "Dùng địa chỉ mới? Bạn cần đăng nhập lại ở địa chỉ mới."
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = onAccept, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (busy) "Đang đổi…" else "Đổi địa chỉ")
+                }
+                TextButton(onClick = onLater, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Để sau")
                 }
             }
         }

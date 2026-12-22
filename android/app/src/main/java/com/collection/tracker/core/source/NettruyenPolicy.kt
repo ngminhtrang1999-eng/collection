@@ -13,7 +13,8 @@ data class SyncPatch(
 }
 
 /**
- * Các trường cần ghi lại cho truyện đã có cùng trang theo dõi. Tiến độ không lùi và
+ * Các trường cần ghi lại cho truyện đã có cùng trang theo dõi. `latest` lấy đúng số trang báo, kể
+ * cả khi nhỏ hơn, để số chương sai tự được sửa như bên PC. Tiến độ không lùi và
  * truyện đã hoàn thành không bị sửa thành tích hay tiến độ.
  */
 fun syncPatch(hit: CollectionItem, comic: FollowedComic, downloadedCover: String?): SyncPatch {
@@ -22,7 +23,7 @@ fun syncPatch(hit: CollectionItem, comic: FollowedComic, downloadedCover: String
     var current: Double? = null
     var readUrl: String? = null
     var coverUrl: String? = null
-    if (comic.latest > hit.latest) latest = comic.latest
+    if (comic.latest > 0.0 && comic.latest != hit.latest) latest = comic.latest
     if (hit.readUrl.isNullOrBlank() && comic.currentUrl != null) readUrl = comic.currentUrl
     if (hit.coverUrl.isNullOrBlank() && comic.cover != null) coverUrl = downloadedCover ?: comic.cover
     if (comic.current > hit.current) {
@@ -30,6 +31,12 @@ fun syncPatch(hit: CollectionItem, comic: FollowedComic, downloadedCover: String
         if (comic.currentUrl != null) readUrl = comic.currentUrl
     }
     return SyncPatch(latest, current, readUrl, coverUrl)
+}
+
+/** Số chương vừa được sửa xuống thì mốc đã báo cũng xuống theo, nếu không chương mới sau đó bị im lặng. */
+fun CollectionItem.cappingNotified(): CollectionItem {
+    val notified = notifiedLatest ?: return this
+    return if (notified > latest) copy(notifiedLatest = latest) else this
 }
 
 fun CollectionItem.applyingSyncPatch(patch: SyncPatch, now: Long, successful: Boolean = true): CollectionItem {
@@ -45,6 +52,7 @@ fun CollectionItem.applyingSyncPatch(patch: SyncPatch, now: Long, successful: Bo
         checkReason = if (successful) null else checkReason,
         movedTo = if (successful) null else movedTo,
         failCount = if (successful) 0 else failCount,
-        updatedAt = now
-    )
+        // chỉ sửa số chương sai xuống thì không đẩy truyện lên đầu danh sách
+        updatedAt = if (patch.copy(latest = patch.latest?.takeIf { it > latest }).isEmpty()) updatedAt else now
+    ).cappingNotified()
 }

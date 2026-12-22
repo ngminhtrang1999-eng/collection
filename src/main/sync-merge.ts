@@ -13,6 +13,8 @@ export interface SyncItem {
   current: number
   current_label: string | null
   latest: number
+  /** Lần gần nhất trang nguồn xác nhận `latest`; null = chưa lần nào. */
+  latest_at: number | null
   total: number | null
   note: string | null
   muted: number
@@ -31,6 +33,14 @@ export interface SyncMergeOutcome {
   local_matches: Record<string, string>
 }
 
+/**
+ * progress_rev chỉ tăng khi người dùng chủ động HẠ số chương. Đọc tiến lên giữ nguyên rev để khi
+ * gộp, bên đọc xa hơn thắng; nếu lần nào cũng tăng thì bên đổi nhiều lần hơn sẽ thắng và mất tiến độ.
+ */
+export function nextProgressRev(rev: number, before: number, after: number): number {
+  return after < before ? rev + 1 : rev
+}
+
 export const CLOCK_SKEW_LIMIT_MS = 5 * 60 * 1000
 
 export function clockSkewTooLarge(phoneNow: number, pcNow: number): boolean {
@@ -38,7 +48,12 @@ export function clockSkewTooLarge(phoneNow: number, pcNow: number): boolean {
 }
 
 export function normalizeSyncUrl(value: string | null): string | null {
-  const key = (value ?? '').trim().replace(/\/+$/, '').toLowerCase()
+  // hai tên miền này là cùng một trang NetTruyen, không để một truyện thành hai mục
+  const key = (value ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+    .toLowerCase()
+    .replace(/^https?:\/\/(?:www\.)?(?:nettruyen\.gg|hinettruyen\.com)(?=\/|$)/, 'nettruyen:')
   return key || null
 }
 
@@ -48,6 +63,17 @@ export function normalizeSyncTitle(value: string): string {
 
 function idKey(value: string): string {
   return value.toLowerCase()
+}
+
+/**
+ * Bên được trang nguồn xác nhận gần hơn thắng, kể cả khi số nhỏ hơn: có vậy một số chương sai đã
+ * sửa ở máy này mới không bị máy kia đưa trở lại. Bằng nhau hoặc chưa kiểm tra thì lấy số lớn hơn.
+ */
+function mergedLatest(a: SyncItem, b: SyncItem): number {
+  const at = a.latest_at ?? 0
+  const bt = b.latest_at ?? 0
+  if (at !== bt) return at > bt ? a.latest : b.latest
+  return Math.max(a.latest, b.latest)
 }
 
 function progressWinner(a: SyncItem, b: SyncItem, aIsPc: boolean): SyncItem {
@@ -86,7 +112,8 @@ export function mergeItem(a: SyncItem, b: SyncItem, aIsPc: boolean): SyncItem {
     status: meta.status,
     current: progress.current,
     current_label: progress.current_label,
-    latest: Math.max(a.latest, b.latest),
+    latest: mergedLatest(a, b),
+    latest_at: Math.max(a.latest_at ?? 0, b.latest_at ?? 0) || null,
     total: meta.total,
     note: meta.note,
     muted: meta.muted,
@@ -183,7 +210,9 @@ export function mergeCollections(local: SyncItem[], remote: SyncItem[], localIsP
 }
 
 /** Chuyển bản ghi DB/Android sang dữ liệu thuần để gộp; không gửi các trường cục bộ. */
-export function pickSyncItem(item: SyncItem): SyncItem {
+export function pickSyncItem(
+  item: Omit<SyncItem, 'latest_at'> & { last_ok?: number | null }
+): SyncItem {
   return {
     sync_id: item.sync_id,
     type: item.type,
@@ -196,6 +225,7 @@ export function pickSyncItem(item: SyncItem): SyncItem {
     current: item.current,
     current_label: item.current_label,
     latest: item.latest,
+    latest_at: item.last_ok ?? null,
     total: item.total,
     note: item.note,
     muted: item.muted,

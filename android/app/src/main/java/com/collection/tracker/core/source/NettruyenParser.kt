@@ -2,7 +2,6 @@ package com.collection.tracker.core.source
 
 import org.jsoup.Jsoup
 
-const val NETTRUYEN_HOST = "https://nettruyen.gg"
 const val NETTRUYEN_FOLLOWED_PATH = "/Secure/ComicFollowed.aspx"
 const val NETTRUYEN_LOGIN_PATH = "/Secure/Login.aspx"
 
@@ -43,7 +42,7 @@ private fun chapterNum(text: String, href: String?): Double {
  * Chuyển `parseFollowedPage` của PC: các dòng `tr` trong `.comics-followed tbody`.
  * Ưu tiên số chương ở chữ, nếu không có mới đọc href như bản PC.
  */
-fun parseFollowedPage(html: String, baseUrl: String = NETTRUYEN_HOST): FollowedPage {
+fun parseFollowedPage(html: String, baseUrl: String): FollowedPage {
     val document = Jsoup.parse(html, baseUrl)
     val comics = ArrayList<FollowedComic>()
     for (row in document.select(".comics-followed tbody tr")) {

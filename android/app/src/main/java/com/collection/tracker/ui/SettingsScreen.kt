@@ -22,6 +22,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.collection.tracker.core.source.displayHost
 import com.collection.tracker.core.text.formatBytes
 import com.collection.tracker.core.text.shortDateTime
 import com.collection.tracker.data.AppSettings
@@ -55,6 +57,7 @@ fun SettingsScreen(
     onClearCache: () -> Unit,
     onNetTruyenLogin: () -> Unit,
     onNetTruyenLogout: () -> Unit,
+    onNetTruyenAddress: (String) -> Unit,
     onXiaomiGuide: () -> Unit,
     paired: Boolean,
     syncRunning: Boolean,
@@ -64,8 +67,11 @@ fun SettingsScreen(
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    var showAddressDialog by rememberSaveable { mutableStateOf(false) }
+    var addressText by rememberSaveable { mutableStateOf("") }
     var showPairDialog by rememberSaveable { mutableStateOf(false) }
     var pairText by rememberSaveable { mutableStateOf("") }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
 
     fun scanPairingQr() {
         try {
@@ -148,13 +154,7 @@ fun SettingsScreen(
             val timeText = "%02d:%02d".format(settings.checkHour, settings.checkMinute)
             OutlinedButton(
                 onClick = {
-                    TimePickerDialog(
-                        context,
-                        { _, hour, minute -> onSetTime(hour, minute) },
-                        settings.checkHour,
-                        settings.checkMinute,
-                        true
-                    ).show()
+                    showTimePicker = true
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("Giờ kiểm tra hằng ngày: $timeText") }
@@ -207,6 +207,14 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) { Text("Đăng nhập NetTruyen") }
             }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = {
+                    addressText = displayHost(settings.nettruyen.current)
+                    showAddressDialog = true
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Địa chỉ: ${displayHost(settings.nettruyen.current)}") }
         }
         item { HorizontalDivider() }
 
@@ -265,6 +273,59 @@ fun SettingsScreen(
             }
         }
         item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    if (showTimePicker) {
+        // Dialog gắn với composition: dismiss khi rời màn để không leak window lúc quay màn hình.
+        DisposableEffect(Unit) {
+            val dialog = TimePickerDialog(
+                context,
+                { _, hour, minute -> onSetTime(hour, minute); showTimePicker = false },
+                settings.checkHour,
+                settings.checkMinute,
+                true
+            )
+            dialog.setOnDismissListener { showTimePicker = false }
+            dialog.show()
+            onDispose { dialog.dismiss() }
+        }
+    }
+
+    if (showAddressDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddressDialog = false },
+            title = { Text("Địa chỉ NetTruyen") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Ứng dụng tự hỏi khi trang chuyển địa chỉ. Chỉ nhập tay khi bạn biết địa chỉ mới mà ứng dụng chưa nhận ra; mọi truyện NetTruyen sẽ được đổi theo.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = addressText,
+                        onValueChange = { addressText = it },
+                        label = { Text("Địa chỉ") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAddressDialog = false
+                        onNetTruyenAddress(addressText)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Đổi địa chỉ") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAddressDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Huỷ") }
+            }
+        )
     }
 
     if (showPairDialog) {

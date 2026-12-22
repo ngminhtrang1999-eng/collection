@@ -6,9 +6,22 @@ import { fetchImageNode } from './browser'
 import { sameSite } from './parse'
 import { syncPatch } from './sync-policy'
 import { SourceError, toSourceError } from './source-error'
-import type { Item, NetTruyenSyncResult } from '../shared/types'
+import {
+  initialNtHost,
+  movedOrigin,
+  moveProposal,
+  ntOrigin,
+  rebaseNtUrl,
+  siteKeyOf,
+  type NtAddress
+} from './nt-address'
+import type {
+  Item,
+  NetTruyenAddress,
+  NetTruyenAddressChange,
+  NetTruyenSyncResult
+} from '../shared/types'
 
-export const HOST = 'https://nettruyen.gg'
 const PARTITION = 'persist:nettruyen'
 const COOKIE_KEY = 'nt_cookie'
 const ENC_PREFIX = 'enc:'
@@ -28,6 +41,88 @@ const num = (v: unknown): number => {
 
 export function ntSession(): Session {
   return session.fromPartition(PARTITION)
+}
+
+// ---------------------------------------------------------------------------
+// địa chỉ trang: lưu trong cài đặt, chỉ đổi khi người dùng đồng ý
+// ---------------------------------------------------------------------------
+
+const HOST_KEY = 'nt_host'
+const PAST_KEY = 'nt_past_hosts'
+const MOVED_KEY = 'nt_moved_to'
+
+export function ntHost(): string {
+  const saved = ntOrigin(db.getSetting(HOST_KEY))
+  if (saved) return saved
+  const first = initialNtHost(db.listSyncItems(), !!db.getSetting(COOKIE_KEY)?.trim())
+  if (db.isOpen()) db.setSetting(HOST_KEY, first)
+  return first
+}
+
+export function ntAddress(): NtAddress {
+  return {
+    current: ntHost(),
+    past: (db.getSetting(PAST_KEY) ?? '').split(',').filter(Boolean),
+    detected: ntOrigin(db.getSetting(MOVED_KEY))
+  }
+}
+
+export function addressStatus(): NetTruyenAddress {
+  const addr = ntAddress()
+  return { host: addr.current, move: moveProposal(addr, db.listSyncItems()) }
+}
+
+/** Hỏi trang có đúng là NetTruyen không, không gửi cookie; theo tối đa 3 lần chuyển tên miền. */
+async function probeAddress(origin: string): Promise<string> {
+  let host = origin
+  for (let hop = 0; hop < 4; hop++) {
+    try {
+      const r = await httpGet(FOLLOWED_PATH, null, host)
+      const toLogin = r.status >= 300 && r.status < 400 && /\/Secure\/Login\.aspx/i.test(r.location ?? '')
+      if (toLogin || (r.status === 200 && /comics-followed|Login\.aspx/i.test(r.body))) return host
+      // máy chủ có trả lời nhưng đang bật lớp chống bot: vẫn là trang thật, người dùng đăng nhập sau
+      if (r.status === 403 && /just a moment|cf-chl|challenge-platform/i.test(r.body)) return host
+      throw new SourceError('unknown', `${siteKeyOf(host)} không phải trang NetTruyen`)
+    } catch (e) {
+      const next = e instanceof SourceError && e.reason === 'moved' ? ntOrigin(e.movedTo) : null
+      if (!next) throw e
+      host = next
+    }
+  }
+  throw new SourceError('unknown', 'Trang chuyển hướng quá nhiều lần')
+}
+
+/**
+ * Người dùng đã đồng ý đổi địa chỉ: kiểm tra trang, đổi tên miền của mọi truyện NetTruyen rồi
+ * xoá phiên đăng nhập cũ (cookie của tên miền cũ không dùng được và không được gửi sang nơi khác).
+ */
+export async function changeAddress(input: string): Promise<NetTruyenAddressChange> {
+  const wanted = ntOrigin(input)
+  if (!wanted) return { ok: false, count: 0, host: ntHost(), error: 'Địa chỉ không hợp lệ' }
+  let to: string
+  try {
+    to = await probeAddress(wanted)
+  } catch (e) {
+    const err = toSourceError(e)
+    const error =
+      err.reason === 'unknown'
+        ? err.message
+        : `Không vào được ${siteKeyOf(wanted)}. Hãy bật WARP rồi thử lại.`
+    return { ok: false, count: 0, host: ntHost(), error }
+  }
+  const addr = ntAddress()
+  const toKey = siteKeyOf(to) as string
+  const hostChanged = toKey !== siteKeyOf(addr.current)
+  if (hostChanged) await clearCookies()
+  const past = new Set([...addr.past, siteKeyOf(addr.current) as string])
+  // tên miền do máy kia đồng bộ sang cũng được đổi cùng
+  const count = db.rewriteLinks((url) => rebaseNtUrl(url, addr, to), {
+    [HOST_KEY]: to,
+    [PAST_KEY]: [...past].filter((k) => k !== toKey).join(','),
+    [MOVED_KEY]: ''
+  })
+  invalidateFollowedCache()
+  return { ok: true, count, host: to }
 }
 
 // ---------------------------------------------------------------------------
@@ -57,7 +152,7 @@ export async function saveCookieRaw(raw: string): Promise<number> {
   if (!pairs.length) throw new Error('Không tìm thấy cookie nào trong chuỗi đã dán')
   for (const [name, value] of pairs) {
     await ntSession()
-      .cookies.set({ url: `${HOST}/`, name, value, path: '/', secure: true })
+      .cookies.set({ url: `${ntHost()}/`, name, value, path: '/', secure: true })
       .catch(() => undefined)
   }
   saveCookie(pairs.map(([n, v]) => `${n}=${v}`).join('; '))
@@ -114,9 +209,9 @@ export function storedCookie(): string | null {
 
 export async function clearCookies(): Promise<void> {
   const all = await ntSession()
-    .cookies.get({ url: `${HOST}/` })
+    .cookies.get({ url: `${ntHost()}/` })
     .catch(() => [])
-  for (const c of all) await ntSession().cookies.remove(`${HOST}/`, c.name).catch(() => undefined)
+  for (const c of all) await ntSession().cookies.remove(`${ntHost()}/`, c.name).catch(() => undefined)
   db.setSetting(COOKIE_KEY, '')
 }
 
@@ -130,17 +225,21 @@ interface HttpResult {
   location: string | null
 }
 
-async function httpGet(path: string, cookie: string | null): Promise<HttpResult> {
+async function httpGet(
+  path: string,
+  cookie: string | null,
+  host: string = ntHost()
+): Promise<HttpResult> {
   const headers: Record<string, string> = {
     'User-Agent': UA,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
-    Referer: `${HOST}/trang-chu`
+    Referer: `${host}/trang-chu`
   }
   if (cookie) headers['Cookie'] = cookie
   let res: Response | null = null
   try {
-    res = await fetch(`${HOST}${path}`, {
+    res = await fetch(`${host}${path}`, {
       headers,
       redirect: 'manual',
       signal: AbortSignal.timeout(25_000)
@@ -153,18 +252,20 @@ async function httpGet(path: string, cookie: string | null): Promise<HttpResult>
   if (res.status >= 300 && res.status < 400 && location) {
     let target: string | null = null
     try {
-      target = new URL(location, `${HOST}${path}`).href
+      target = new URL(location, `${host}${path}`).href
     } catch {
       target = null
     }
-    if (target && !sameSite(target, HOST)) {
-      throw new SourceError(
-        'moved',
-        `Trang đã chuyển sang ${new URL(target).host}`,
-        target
-      )
+    if (target && !sameSite(target, host)) {
+      const moved = movedOrigin(`${host}${path}`, target)
+      // chỉ ghi nhớ để hỏi người dùng; chưa đồng ý thì không gửi gì sang địa chỉ mới
+      if (moved && host === ntHost()) db.setSetting(MOVED_KEY, moved)
+      if (!moved) throw new SourceError('blocked', 'Trang bị chuyển hướng tới nơi khác')
+      throw new SourceError('moved', `Trang đã chuyển sang ${new URL(moved).host}`, `${moved}/`)
     }
   }
+  // địa chỉ đang dùng trả lời bình thường: bỏ đề xuất chuyển cũ nếu có
+  if (res.status < 400 && host === ntHost() && db.getSetting(MOVED_KEY)) db.setSetting(MOVED_KEY, '')
   let body = ''
   try {
     body = await res.text()
@@ -177,7 +278,7 @@ async function httpGet(path: string, cookie: string | null): Promise<HttpResult>
 /** Cookie header built from the login window's cookie jar. */
 async function jarCookieHeader(): Promise<string> {
   const cookies = await ntSession()
-    .cookies.get({ url: `${HOST}/` })
+    .cookies.get({ url: `${ntHost()}/` })
     .catch(() => [])
   return cookies.map((c) => `${c.name}=${c.value}`).join('; ')
 }
@@ -210,14 +311,26 @@ function chapterNum(text: string, href: string | null | undefined): number {
   return num((text || '').match(CHAP_RE)?.[1]) || num((href || '').match(CHAP_RE)?.[1])
 }
 
-function parseFollowedPage(html: string): { comics: FollowedComic[]; totalPages: number } {
+function parseFollowedPage(
+  html: string,
+  addr: NtAddress
+): { comics: FollowedComic[]; totalPages: number } {
   const $ = cheerio.load(html)
+  // liên kết tương đối hoặc còn ghi tên miền cũ đều được đưa về địa chỉ đang dùng
+  const link = (href: string | undefined): string | null => {
+    if (!href) return null
+    try {
+      return rebaseNtUrl(new URL(href, addr.current).href, addr)
+    } catch {
+      return null
+    }
+  }
   const comics: FollowedComic[] = []
   $('.comics-followed tbody tr').each((_, el) => {
     const tr = $(el)
     const nameLink = tr.find('a.comic-name').first()
     const title = nameLink.text().trim()
-    const url = nameLink.attr('href') || tr.find('a.image').attr('href') || ''
+    const url = link(nameLink.attr('href') || tr.find('a.image').attr('href')) ?? ''
     if (!title || !url) return
     const img = tr.find('a.image img').first()
     const cover = img.attr('data-original') || img.attr('src') || null
@@ -232,9 +345,9 @@ function parseFollowedPage(html: string): { comics: FollowedComic[]; totalPages:
       cover: cover && cover !== '/assets/images/thumb-default.jpg' ? cover : null,
       unread: tr.hasClass('unread'),
       current,
-      currentUrl: last.attr('href') || null,
+      currentUrl: link(last.attr('href')),
       latest: Math.max(latest, current),
-      latestUrl: newest.attr('href') || null
+      latestUrl: link(newest.attr('href'))
     })
   })
   const pageNums = [...html.matchAll(/ComicFollowed\.aspx\?page=(\d+)/g)].map((m) => parseInt(m[1], 10))
@@ -242,8 +355,12 @@ function parseFollowedPage(html: string): { comics: FollowedComic[]; totalPages:
   return { comics, totalPages }
 }
 
-/** Throws `NOT_LOGGED_IN` when the session is not authenticated. */
-async function fetchFollowed(cookie: string): Promise<FollowedComic[]> {
+/**
+ * Throws `NOT_LOGGED_IN` when the session is not authenticated. Chưa có cookie vẫn hỏi trang một
+ * lần, để biết trang đã chuyển địa chỉ thay vì chỉ báo "cần đăng nhập".
+ */
+async function fetchFollowed(cookie: string | null): Promise<FollowedComic[]> {
+  const addr = ntAddress()
   const all: FollowedComic[] = []
   let totalPages = 1
   for (let page = 1; page <= totalPages && page <= 50; page++) {
@@ -252,7 +369,7 @@ async function fetchFollowed(cookie: string): Promise<FollowedComic[]> {
     if (r.status !== 200) {
       throw new SourceError('http', `Trang trả về lỗi HTTP ${r.status}`)
     }
-    const parsed = parseFollowedPage(r.body)
+    const parsed = parseFollowedPage(r.body, addr)
     if (page === 1) {
       if (!parsed.comics.length && !/comics-followed/.test(r.body)) throw new Error('NOT_LOGGED_IN')
       totalPages = parsed.totalPages
@@ -279,7 +396,7 @@ async function verifyLogin(cookie: string): Promise<boolean> {
 }
 
 /**
- * Open nettruyen.gg in a real (visible) window on a persistent partition, wait for the
+ * Open NetTruyen in a real (visible) window on a persistent partition, wait for the
  * user to log in, then remember the resulting cookie header. Returns `{ok:false}` if the
  * user closes the window first.
  */
@@ -290,6 +407,15 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
   }
   const pre = await activeCookie()
   if (pre && (await verifyLogin(pre))) return { ok: true }
+  // trang đã chuyển thì đăng nhập ở địa chỉ cũ không bao giờ xong: hỏi đổi địa chỉ trước
+  await httpGet(FOLLOWED_PATH, null).catch(() => undefined)
+  const move = addressStatus().move
+  if (move && siteKeyOf(move.to) !== siteKeyOf(ntHost())) {
+    return {
+      ok: false,
+      error: `NetTruyen đã chuyển sang ${siteKeyOf(move.to)}. Hãy đổi địa chỉ ở màn hình chính trước.`
+    }
+  }
 
   const win = new BrowserWindow({
     width: 1024,
@@ -310,7 +436,7 @@ export async function login(parent?: BrowserWindow | null): Promise<{ ok: boolea
   win.webContents.setUserAgent(UA)
   // log in inside this window — no popups, nothing else may open a webContents
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  await win.loadURL(`${HOST}/Secure/Login.aspx`).catch(() => undefined)
+  await win.loadURL(`${ntHost()}/Secure/Login.aspx`).catch(() => undefined)
 
   const deadline = Date.now() + 5 * 60 * 1000
   try {
@@ -346,7 +472,9 @@ function userFromCookie(_cookie: string): string | null {
 // sync
 // ---------------------------------------------------------------------------
 
-const norm = (u: string | null): string => (u || '').trim().replace(/\/+$/, '').toLowerCase()
+// truyện còn ghi tên miền cũ vẫn là cùng một truyện
+const norm = (u: string | null): string =>
+  (rebaseNtUrl(u, ntAddress()) || '').trim().replace(/\/+$/, '').toLowerCase()
 const titleKey = (t: string): string => t.trim().toLowerCase().replace(/\s+/g, ' ')
 
 /** Thumbnails straight from the CDN, inlined as data: URLs so the app works offline. */
@@ -358,7 +486,7 @@ async function downloadCovers(list: FollowedComic[]): Promise<Map<string, string
   const worker = async (): Promise<void> => {
     while (i < queue.length) {
       const c = queue[i++]
-      const data = await fetchImageNode(c.cover as string, `${HOST}/`).catch(() => null)
+      const data = await fetchImageNode(c.cover as string, `${ntHost()}/`).catch(() => null)
       if (data) out.set(c.url, data)
     }
   }
@@ -381,8 +509,6 @@ export async function syncFollowed(): Promise<NetTruyenSyncResult> {
     skippedTitles: []
   }
   const cookie = await activeCookie()
-  if (!cookie) return { ...empty, needLogin: true }
-
   invalidateFollowedCache()
   let comics: FollowedComic[]
   try {
@@ -475,7 +601,6 @@ let followedCache: { at: number; map: Map<string, FollowedComic> } | null = null
 export async function followedMap(maxAgeMs = 90_000): Promise<Map<string, FollowedComic>> {
   if (followedCache && Date.now() - followedCache.at < maxAgeMs) return followedCache.map
   const cookie = await activeCookie()
-  if (!cookie) throw new Error('NOT_LOGGED_IN')
   const comics = await fetchFollowed(cookie)
   const map = new Map<string, FollowedComic>()
   for (const c of comics) map.set(norm(c.url), c)

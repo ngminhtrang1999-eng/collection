@@ -18,6 +18,8 @@ data class SyncItem(
     val current: Double = 0.0,
     @SerialName("current_label") val currentLabel: String? = null,
     val latest: Double = 0.0,
+    /** Lần gần nhất trang nguồn xác nhận `latest`; null = chưa lần nào. */
+    @SerialName("latest_at") val latestAt: Long? = null,
     val total: Double? = null,
     val note: String? = null,
     val muted: Int = 0,
@@ -35,13 +37,15 @@ data class SyncMergeOutcome(
 )
 
 object SyncMerge {
+    private val NETTRUYEN_ALIAS = Regex("^https?://(?:www\\.)?(?:nettruyen\\.gg|hinettruyen\\.com)(?=/|$)")
     const val CLOCK_SKEW_LIMIT_MS = 5L * 60L * 1000L
 
     fun clockSkewTooLarge(phoneNow: Long, pcNow: Long): Boolean =
         abs(phoneNow - pcNow) > CLOCK_SKEW_LIMIT_MS
 
     fun normalizeSyncUrl(value: String?): String? {
-        val key = value.orEmpty().trim().trimEnd('/').lowercase(Locale.ROOT)
+        // hai tên miền này là cùng một trang NetTruyen, không để một truyện thành hai mục
+        val key = value.orEmpty().trim().trimEnd('/').lowercase(Locale.ROOT).replace(NETTRUYEN_ALIAS, "nettruyen:")
         return key.takeIf { it.isNotEmpty() }
     }
 
@@ -49,6 +53,17 @@ object SyncMerge {
         value.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
 
     private fun idKey(value: String): String = value.lowercase(Locale.ROOT)
+
+    /**
+     * Bên được trang nguồn xác nhận gần hơn thắng, kể cả khi số nhỏ hơn: có vậy một số chương sai đã
+     * sửa ở máy này mới không bị máy kia đưa trở lại. Bằng nhau hoặc chưa kiểm tra thì lấy số lớn hơn.
+     */
+    private fun mergedLatest(a: SyncItem, b: SyncItem): Double {
+        val at = a.latestAt ?: 0L
+        val bt = b.latestAt ?: 0L
+        if (at != bt) return if (at > bt) a.latest else b.latest
+        return maxOf(a.latest, b.latest)
+    }
 
     private fun progressWinner(a: SyncItem, b: SyncItem, aIsPc: Boolean): SyncItem {
         if (a.progressRev != b.progressRev) return if (a.progressRev > b.progressRev) a else b
@@ -78,7 +93,8 @@ object SyncMerge {
             status = meta.status,
             current = progress.current,
             currentLabel = progress.currentLabel,
-            latest = maxOf(a.latest, b.latest),
+            latest = mergedLatest(a, b),
+            latestAt = maxOf(a.latestAt ?: 0L, b.latestAt ?: 0L).takeIf { it > 0L },
             total = meta.total,
             note = meta.note,
             muted = meta.muted,
@@ -159,3 +175,9 @@ object SyncMerge {
         return SyncMergeOutcome(output, newDeletions, localMatches)
     }
 }
+
+/**
+ * progress_rev chỉ tăng khi người dùng chủ động HẠ số chương (cùng luật với `nextProgressRev` ở PC).
+ * Đọc tiến lên giữ nguyên rev để bên đọc xa hơn thắng khi gộp.
+ */
+fun nextProgressRev(rev: Int, before: Double, after: Double): Int = if (after < before) rev + 1 else rev

@@ -2,14 +2,17 @@ package com.collection.tracker.core.source
 
 import com.collection.tracker.core.progress.chapterNumFromUrl
 import com.collection.tracker.core.progress.sameSite
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
 private const val NUMBER_SRC = """(\d{1,3}(?:,\d{3})+|\d+)(?:[.,](\d{1,3}))?(?!\d)"""
 private const val KEYWORD_SRC = """(?:chapter|chuong|chương|chap|episode|tap|tập|ep|ch)"""
 
-private val CHAPTER_RE = Regex("""(?<![\p{L}])$KEYWORD_SRC\s*[:.#_-]?\s*$NUMBER_SRC""", RegexOption.IGNORE_CASE)
-private val START_CHAPTER_RE = Regex("""^$KEYWORD_SRC\s*[:.#_-]?\s*$NUMBER_SRC""", RegexOption.IGNORE_CASE)
+// PC dùng cờ `iu` (Unicode + không phân biệt hoa thường) và `\s` khớp cả khoảng trắng Unicode.
+private const val WS = """[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]"""
+private val CHAPTER_RE = Regex("""(?iu)(?<![\p{L}])$KEYWORD_SRC$WS*[:.#_-]?$WS*$NUMBER_SRC""")
+private val START_CHAPTER_RE = Regex("""(?iu)^$KEYWORD_SRC$WS*[:.#_-]?$WS*$NUMBER_SRC""")
 
 private fun parseNumber(match: MatchResult): Double {
     val whole = match.groupValues[1].replace(",", "")
@@ -95,9 +98,10 @@ fun lastPageUrl(document: Document, seriesUrl: String): String? {
     }
     if (last <= 1) return null
     return try {
-        val base = seriesUrl.substringBefore('?').substringBefore('#')
-        val sep = if ('?' in seriesUrl) "&" else "?"
-        "$base${sep}page=$last"
+        // Thay tham số page cũ như PC (searchParams.set), không nối thêm gây trùng `page=`.
+        seriesUrl.toHttpUrlOrNull()?.newBuilder()
+            ?.setQueryParameter("page", last.toString())
+            ?.build()?.toString()
     } catch (_: Exception) {
         null
     }

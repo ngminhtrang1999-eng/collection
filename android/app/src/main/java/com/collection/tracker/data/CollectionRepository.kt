@@ -9,6 +9,7 @@ import com.collection.tracker.core.data.BackupParser
 import com.collection.tracker.core.data.ImportPlanner
 import com.collection.tracker.core.model.CollectionItem
 import com.collection.tracker.core.model.ItemStatus
+import com.collection.tracker.core.progress.siteKey
 import com.collection.tracker.core.notify.NotificationPlan
 import com.collection.tracker.core.notify.NotificationPolicy
 import com.collection.tracker.core.source.FailReasons
@@ -16,7 +17,11 @@ import com.collection.tracker.core.source.FollowedComic
 import com.collection.tracker.core.source.HostBreaker
 import com.collection.tracker.core.source.SourceError
 import com.collection.tracker.core.source.SourceGateway
+import com.collection.tracker.core.source.NettruyenAddress
 import com.collection.tracker.core.source.applyingSyncPatch
+import com.collection.tracker.core.source.cappingNotified
+import com.collection.tracker.core.source.displayHost
+import com.collection.tracker.core.source.nettruyenOrigin
 import com.collection.tracker.core.source.asHostFailure
 import com.collection.tracker.core.source.chapterOfSameStory
 import com.collection.tracker.core.source.hostOf
@@ -28,15 +33,16 @@ import com.collection.tracker.core.source.toSourceError
 import com.collection.tracker.core.source.withScanFailure
 import com.collection.tracker.core.source.withScanSuccess
 import com.collection.tracker.security.SecretStore
-import com.collection.tracker.core.sync.SyncCoverData
 import com.collection.tracker.core.sync.SyncItem
 import com.collection.tracker.core.sync.SyncMerge
+import com.collection.tracker.core.sync.nextProgressRev
 import com.collection.tracker.core.sync.toSyncItem
 import com.collection.tracker.data.db.CollectionDatabase
 import com.collection.tracker.data.db.toEntity
 import com.collection.tracker.data.db.toModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -73,14 +79,18 @@ data class ScanOutcome(
     val freshCount: Int,
     val completed: Boolean = true,
     val networkFailure: Boolean = false,
-    val loginFailure: Boolean = false
+    val loginFailure: Boolean = false,
+    val nettruyenMoved: Boolean = false
 )
+
+data class AddressChange(val ok: Boolean, val count: Int = 0, val error: String? = null)
 
 /** Cầu nối giữa logic thuần trong `core` và Room/tệp của Android. */
 class CollectionRepository(
     private val db: CollectionDatabase,
     private val covers: CoverFiles,
-    private val gateway: SourceGateway = SourceGateway.default(),
+    private val gateway: SourceGateway,
+    private val settings: SettingsStore,
     private val secrets: SecretStore? = null
 ) {
     private val dao = db.itemDao()
@@ -100,6 +110,24 @@ class CollectionRepository(
         dao.allIncludingDeleted().map { it.toModel().toSyncItem() }
     }
 
+    /** Ghi một ảnh bìa đồng bộ ra tệp ngay, trả URI tệp; tránh giữ toàn bộ ảnh trong RAM. */
+    suspend fun storeSyncCover(data: ByteArray, mime: String): String? = withContext(Dispatchers.IO) {
+        covers.storeBytes(data, mime)
+    }
+
+    /**
+     * Đọc-ghi trong cùng một transaction: đọc lại dòng mới nhất ngay trước khi ghi để không
+     * đè mất thay đổi đồng thời (ví dụ người dùng đọc chương trong lúc quét nền đang chạy).
+     */
+    private suspend fun updateFresh(id: Long, compute: (CollectionItem) -> CollectionItem): CollectionItem? =
+        db.withTransaction {
+            val entity = dao.liveById(id) ?: return@withTransaction null
+            val fresh = entity.toModel()
+            val next = compute(fresh)
+            if (next != fresh) dao.replace(next.toEntity())
+            next
+        }
+
     /** Dấu vết xoá được giữ 180 ngày rồi mới xoá vật lý, giống PC. */
     suspend fun purgeExpiredTombstones(now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
         val cutoff = now - 180L * 24L * 60L * 60L * 1000L
@@ -109,21 +137,21 @@ class CollectionRepository(
     /**
      * Ghi toàn bộ kết quả gộp trong một transaction. Giữ bìa/notified_latest/lỗi nguồn cục bộ
      * của dòng cũ; mục mới từ PC nhận notified_latest = latest để không báo dồn chương cũ.
+     * Gộp lại với DB hiện tại ngay trong transaction để không đè mất sửa đổi vừa phát sinh.
      */
-    suspend fun applySyncMerged(merged: List<SyncItem>, syncCovers: Map<String, SyncCoverData>): Int =
+    suspend fun applySyncMerged(merged: List<SyncItem>, preparedCovers: Map<String, String?>): Int =
         withContext(Dispatchers.IO) {
-            val preparedCovers = HashMap<String, String?>()
-            for ((syncId, cover) in syncCovers) {
-                preparedCovers[syncId] = covers.storeBytes(cover.data, cover.mime)
-            }
             val now = System.currentTimeMillis()
             var added = 0
             db.withTransaction {
                 val all = dao.allIncludingDeleted().map { it.toModel() }
-                val mapping = SyncMerge.mergeCollections(all.map { it.toSyncItem() }, merged, false).localMatches
+                val outcome = SyncMerge.mergeCollections(all.map { it.toSyncItem() }, merged, false)
                 val bySyncId = all.associateBy { it.syncId }
-                for (item in merged) {
-                    val old = mapping[item.syncId]?.let { bySyncId[it] }
+                val address = settings.address()
+                for (raw in outcome.items) {
+                    // máy tính có thể còn ở tên miền cũ: đưa liên kết về địa chỉ máy này đang dùng
+                    val item = raw.copy(sourceUrl = address.rebase(raw.sourceUrl), readUrl = address.rebase(raw.readUrl))
+                    val old = outcome.localMatches[item.syncId]?.let { bySyncId[it] }
                     if (old != null) {
                         val next = old.copy(
                             type = item.type,
@@ -137,6 +165,7 @@ class CollectionRepository(
                             current = item.current,
                             currentLabel = item.currentLabel,
                             latest = item.latest,
+                            lastOk = item.latestAt,
                             total = item.total,
                             note = item.note,
                             muted = item.muted,
@@ -146,7 +175,7 @@ class CollectionRepository(
                             progressRev = item.progressRev,
                             metaAt = item.metaAt,
                             deletedAt = item.deletedAt
-                        )
+                        ).cappingNotified()
                         if (next != old) dao.replace(next.toEntity())
                     } else {
                         val fresh = CollectionItem(
@@ -161,6 +190,7 @@ class CollectionRepository(
                             current = item.current,
                             currentLabel = item.currentLabel,
                             latest = item.latest,
+                            lastOk = item.latestAt,
                             total = item.total,
                             note = item.note,
                             muted = item.muted,
@@ -180,6 +210,45 @@ class CollectionRepository(
             added
         }
 
+    /**
+     * Người dùng đã đồng ý đổi địa chỉ: kiểm tra trang, đổi tên miền của mọi truyện NetTruyen (kể
+     * cả dấu vết xoá) rồi xoá phiên cũ, vì cookie của tên miền cũ không được gửi sang nơi khác.
+     * Không đổi meta_at: đổi tên miền không phải là người dùng sửa truyện.
+     */
+    suspend fun changeNettruyenAddress(input: String): AddressChange = withContext(Dispatchers.IO) {
+        val wanted = nettruyenOrigin(input) ?: return@withContext AddressChange(false, error = "Địa chỉ không hợp lệ")
+        val to = try {
+            gateway.nettruyen.probe(wanted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val err = e.toSourceError()
+            return@withContext AddressChange(
+                false,
+                error = if (err.reason == FailReasons.UNKNOWN) err.message
+                else "Không vào được ${displayHost(wanted)}. Hãy bật WARP rồi thử lại."
+            )
+        }
+        val address = settings.address()
+        var count = 0
+        db.withTransaction {
+            for (item in dao.allIncludingDeleted().map { it.toModel() }) {
+                val next = item.copy(
+                    sourceUrl = address.rebase(item.sourceUrl, to),
+                    readUrl = address.rebase(item.readUrl, to)
+                )
+                if (next == item) continue
+                dao.replace(next.copy(checkError = null, checkReason = null, movedTo = null, failCount = 0).toEntity())
+                if (item.deletedAt == null) count++
+            }
+        }
+        val toKey = siteKey(to)
+        if (siteKey(address.current) != toKey) secrets?.clearNettruyenCookie()
+        val past = (address.past + listOfNotNull(siteKey(address.current))).filter { it != toKey }.toSet()
+        settings.setNettruyenAddress(NettruyenAddress(to, past))
+        AddressChange(true, count)
+    }
+
     suspend fun importFromUri(resolver: ContentResolver, uri: Uri): ImportSummary {
         val raw = try {
             withContext(Dispatchers.IO) {
@@ -188,6 +257,8 @@ class CollectionRepository(
             }
         } catch (e: Exception) {
             return ImportSummary(false, 0, 0, 0, e.message ?: "Không đọc được tệp đã chọn")
+        } catch (_: OutOfMemoryError) {
+            return ImportSummary(false, 0, 0, 0, "File quá lớn so với bộ nhớ máy. Hãy tách nhỏ file rồi nhập lại.")
         }
         return importText(raw)
     }
@@ -199,6 +270,10 @@ class CollectionRepository(
             return ImportSummary(false, 0, 0, 0, e.message)
         } catch (_: Exception) {
             return ImportSummary(false, 0, 0, 0, "File backup không đúng định dạng")
+        } catch (_: OutOfMemoryError) {
+            return ImportSummary(false, 0, 0, 0, "File quá lớn so với bộ nhớ máy. Hãy tách nhỏ file rồi nhập lại.")
+        } catch (_: StackOverflowError) {
+            return ImportSummary(false, 0, 0, 0, "File backup quá phức tạp, không đọc được.")
         }
         return try {
             withContext(Dispatchers.IO) {
@@ -236,7 +311,7 @@ class CollectionRepository(
 
     suspend fun exportToUri(resolver: ContentResolver, uri: Uri): ExportSummary {
         return try {
-            val text = withContext(Dispatchers.IO) {
+            val count = withContext(Dispatchers.IO) {
                 val live = dao.live().map { it.toModel() }
                 val payload = withContext(Dispatchers.Default) {
                     BackupExporter.export(live, System.currentTimeMillis(), covers::inlineCover)
@@ -244,9 +319,9 @@ class CollectionRepository(
                 resolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use {
                     it.write(payload)
                 } ?: throw IllegalStateException("Không ghi được tệp đã chọn")
-                payload
+                live.size
             }
-            ExportSummary(true, runCatching { BackupParser.parse(text).items.size }.getOrDefault(0))
+            ExportSummary(true, count)
         } catch (e: Exception) {
             ExportSummary(false, 0, e.message ?: "Không xuất được bộ sưu tập")
         }
@@ -280,18 +355,15 @@ class CollectionRepository(
         }
 
     /** URL đổi trong trình đọc: chỉ cập nhật nếu cùng host, cùng slug và không lùi chương. */
-    suspend fun onReaderUrlChanged(id: Long, pageUrl: String): CollectionItem? = withContext(Dispatchers.IO) {
-        val entity = dao.liveById(id) ?: return@withContext null
-        val fresh = entity.toModel()
-        val update = readingUpdate(fresh, pageUrl) ?: return@withContext fresh
-        val next = fresh.copy(
-            current = update.current,
-            readUrl = update.readUrl,
-            updatedAt = System.currentTimeMillis()
-        )
-        if (next != fresh) dao.replace(next.toEntity())
-        dao.liveById(id)?.toModel()
-    }
+    suspend fun onReaderUrlChanged(id: Long, pageUrl: String): CollectionItem? =
+        updateFresh(id) { fresh ->
+            val update = readingUpdate(fresh, pageUrl) ?: return@updateFresh fresh
+            fresh.copy(
+                current = update.current,
+                readUrl = update.readUrl,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
 
     /**
      * Một lượt kiểm tra tất cả mục đang xem/dự định. NetTruyen đọc danh sách theo dõi một lần;
@@ -310,30 +382,33 @@ class CollectionRepository(
             var added = 0
             var networkFailure = false
             var loginFailure = false
+            var otherNetworkFailure = false
             fun step() {
                 done++
                 onProgress(done, total)
             }
 
-            val netItems = candidates.filter { isNetTruyenItem(it) }
-            val otherItems = candidates.filter { !isNetTruyenItem(it) }
+            val address = settings.address()
+            var nettruyenMoved = false
+            val (netItems, otherItems) = candidates.partition { it.adapter == "nettruyen" || address.owns(it.sourceUrl) }
 
             if (netItems.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()
+                val checkJob = currentCoroutineContext()[Job]
                 val fetched = try {
                     val cookie = secrets?.loadNettruyenCookie()
-                    gateway.nettruyen.fetchFollowed(cookie)
+                    gateway.nettruyen.fetchFollowed(cookie) { checkJob?.isActive != false }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     val err = e.toSourceError()
                     if (err.reason == FailReasons.LOGIN) loginFailure = true
+                    if (err.reason == FailReasons.MOVED) nettruyenMoved = true
                     if (err.reason in setOf(FailReasons.UNREACHABLE, FailReasons.TIMEOUT, FailReasons.BLOCKED, FailReasons.OFFLINE)) {
                         networkFailure = true
                     }
                     for (item in netItems) {
-                        val next = item.withScanFailure(err.asHostFailure(), now)
-                        dao.replace(next.toEntity())
+                        updateFresh(item.id) { it.withScanFailure(err.asHostFailure(), now) }
                         results += RefreshResult(item.id, item.latest, false, err.message, err.reason, err.movedTo)
                         step()
                     }
@@ -344,33 +419,35 @@ class CollectionRepository(
                     val comicsByUrl = fetched.associateBy { normalizeUrlKey(it.url) }
                     for (item in netItems) {
                         currentCoroutineContext().ensureActive()
-                        val comic = comicsByUrl[normalizeUrlKey(item.sourceUrl)]
+                        val comic = comicsByUrl[normalizeUrlKey(address.rebase(item.sourceUrl))]
                         if (comic == null) {
                             val err = SourceError(FailReasons.NO_DATA, "Không tìm thấy chương nào")
-                            val next = item.withScanFailure(err.asHostFailure(), now)
-                            dao.replace(next.toEntity())
+                            updateFresh(item.id) { it.withScanFailure(err.asHostFailure(), now) }
                             results += RefreshResult(item.id, item.latest, false, err.message, err.reason)
                             step()
                             continue
                         }
-                        val patch = syncPatch(item, comic, null)
-                        val next = if (patch.isEmpty()) {
-                            item.copy(
-                                lastChecked = now, lastOk = now, checkError = null,
-                                checkReason = null, movedTo = null, failCount = 0
-                            )
-                        } else {
-                            item.applyingSyncPatch(patch, now)
+                        val updated = updateFresh(item.id) { fresh ->
+                            val patch = syncPatch(fresh, comic, null)
+                            if (patch.isEmpty()) {
+                                fresh.copy(
+                                    lastChecked = now, lastOk = now, checkError = null,
+                                    checkReason = null, movedTo = null, failCount = 0
+                                )
+                            } else {
+                                fresh.applyingSyncPatch(patch, now)
+                            }
                         }
-                        if (next != item) dao.replace(next.toEntity())
-                        val changed = next.latest > item.latest
-                        results += RefreshResult(item.id, next.latest, changed)
+                        val newLatest = updated?.latest ?: item.latest
+                        results += RefreshResult(item.id, newLatest, newLatest > item.latest)
                         step()
                     }
 
-                    val liveNow = dao.live().map { it.toModel() }
-                    val urls = liveNow.mapNotNull { normalizeUrlKey(it.sourceUrl).takeIf { v -> v.isNotBlank() } }.toMutableSet()
-                    val titles = liveNow.filter { it.type == "comic" }.map { normalizeTitleKey(it.title) }.toMutableSet()
+                    // Chống trùng phải kể cả mục đã xoá mềm (tombstone), nếu không truyện đã xoá
+                    // nhưng còn trong danh sách theo dõi sẽ bị thêm lại mỗi lần quét.
+                    val allNow = dao.allIncludingDeleted().map { it.toModel() }
+                    val urls = allNow.mapNotNull { normalizeUrlKey(address.rebase(it.sourceUrl)).takeIf { v -> v.isNotBlank() } }.toMutableSet()
+                    val titles = allNow.filter { it.type == "comic" }.map { normalizeTitleKey(it.title) }.toMutableSet()
                     for (comic in fetched) {
                         currentCoroutineContext().ensureActive()
                         val urlKey = normalizeUrlKey(comic.url)
@@ -418,8 +495,7 @@ class CollectionRepository(
                 val host = hostOf(source).orEmpty()
                 val open = breaker.failureFor(host)
                 if (open != null) {
-                    val next = item.withScanFailure(open, now)
-                    dao.replace(next.toEntity())
+                    updateFresh(item.id) { it.withScanFailure(open, now) }
                     results += RefreshResult(item.id, item.latest, false, open.message, open.reason, open.movedTo)
                     step()
                     continue
@@ -427,92 +503,84 @@ class CollectionRepository(
                 try {
                     currentCoroutineContext().ensureActive()
                     val latest = gateway.series.scanSeriesLatest(source)
-                    val safeLatest = maxOf(item.latest, latest)
-                    val next = item.withScanSuccess(safeLatest, now)
-                    if (next != item) dao.replace(next.toEntity())
+                    val updated = updateFresh(item.id) { fresh ->
+                        fresh.withScanSuccess(maxOf(fresh.latest, latest), now)
+                    }
                     breaker.recordSuccess(host)
-                    results += RefreshResult(item.id, safeLatest, safeLatest > item.latest)
+                    val newLatest = updated?.latest ?: item.latest
+                    results += RefreshResult(item.id, newLatest, newLatest > item.latest)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     val err = e.toSourceError()
                     if (err.reason == FailReasons.LOGIN) loginFailure = true
                     if (err.reason in setOf(FailReasons.UNREACHABLE, FailReasons.TIMEOUT, FailReasons.BLOCKED, FailReasons.OFFLINE)) {
-                        networkFailure = true
+                        otherNetworkFailure = true
                     }
-                    val next = item.withScanFailure(err.asHostFailure(), now)
-                    dao.replace(next.toEntity())
+                    updateFresh(item.id) { it.withScanFailure(err.asHostFailure(), now) }
                     breaker.recordFailure(host, err)
                     results += RefreshResult(item.id, item.latest, false, err.message, err.reason, err.movedTo)
                 }
                 step()
             }
 
+            // Một nguồn phụ hỏng không có nghĩa là mất mạng/WARP: chỉ tính khi không mục nào kiểm tra được.
+            if (otherNetworkFailure && results.all { it.error != null }) networkFailure = true
+
             ScanOutcome(
                 results = results,
                 added = added,
                 freshCount = results.count { it.changed },
                 networkFailure = networkFailure,
-                loginFailure = loginFailure
+                loginFailure = loginFailure,
+                nettruyenMoved = nettruyenMoved
             )
         }
 
     /** Chỉ ghi notified_latest sau khi thông báo đã được đăng thành công. */
-    suspend fun markNotified(plan: NotificationPlan): Int = withContext(Dispatchers.IO) {
-        if (plan.all.isEmpty()) return@withContext 0
-        val live = dao.live().map { it.toModel() }
-        val marked = NotificationPolicy.markNotified(live, plan)
+    suspend fun markNotified(plan: NotificationPlan): Int {
+        if (plan.all.isEmpty()) return 0
         val targets = plan.all.associate { it.item.id to it.to }
         var count = 0
         db.withTransaction {
-            for (item in marked) {
-                val target = targets[item.id] ?: continue
-                if (item.notifiedLatest == target) continue
-                dao.replace(item.toEntity())
+            for ((id, target) in targets) {
+                val fresh = dao.liveById(id)?.toModel() ?: continue
+                if (fresh.notifiedLatest == target) continue
+                dao.replace(fresh.copy(notifiedLatest = target).toEntity())
                 count++
             }
         }
-        count
+        return count
     }
 
-    private fun isNetTruyenItem(item: CollectionItem): Boolean {
-        val host = hostOf(item.sourceUrl.orEmpty()).orEmpty()
-        return item.adapter == "nettruyen" || host.endsWith("nettruyen.gg")
-    }
-
-    /** Người dùng tự sửa số chương: luôn tăng progress_rev để thay đổi thắng khi gộp. */
-    suspend fun setProgress(id: Long, value: Double): CollectionItem? = withContext(Dispatchers.IO) {
-        if (!value.isFinite() || value < 0.0) return@withContext null
-        val entity = dao.liveById(id) ?: return@withContext null
-        if (entity.current == value) return@withContext entity.toModel()
-        val now = System.currentTimeMillis()
-        val next = entity.copy(
-            current = value,
-            progressRev = entity.progressRev + 1,
-            updatedAt = now
-        )
-        dao.replace(next)
-        next.toModel()
+    /** Người dùng tự sửa số chương: chỉ khi hạ số chương mới tăng progress_rev để lần hạ đó thắng khi gộp. */
+    suspend fun setProgress(id: Long, value: Double): CollectionItem? {
+        if (!value.isFinite() || value < 0.0) return null
+        return updateFresh(id) { entity ->
+            if (entity.current == value) entity
+            else entity.copy(
+                current = value,
+                progressRev = nextProgressRev(entity.progressRev, entity.current, value),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
     }
 
     /**
      * Cập nhật tiến độ do đọc trong app. Chỉ tiến, không lùi; `meta_at` không đổi.
-     * Việc kiểm tra URL thuộc đúng truyện được làm trước ở lớp đọc.
+     * Không tăng progress_rev: khi gộp, bên đọc xa hơn thắng.
      */
     suspend fun advanceReading(id: Long, chapter: Double, readUrl: String): CollectionItem? =
-        withContext(Dispatchers.IO) {
-            val entity = dao.liveById(id) ?: return@withContext null
-            if (!chapter.isFinite() || chapter <= 0.0) return@withContext entity.toModel()
+        updateFresh(id) { entity ->
+            if (!chapter.isFinite() || chapter <= 0.0) return@updateFresh entity
             val nextChapter = if (chapter >= entity.current) chapter else entity.current
             val nextUrl = if (chapter >= entity.current) readUrl else entity.readUrl
-            if (nextChapter == entity.current && nextUrl == entity.readUrl) return@withContext entity.toModel()
-            val next = entity.copy(
+            if (nextChapter == entity.current && nextUrl == entity.readUrl) return@updateFresh entity
+            entity.copy(
                 current = nextChapter,
                 readUrl = nextUrl,
                 updatedAt = System.currentTimeMillis()
             )
-            dao.replace(next)
-            next.toModel()
         }
 
     suspend fun setStatus(id: Long, status: String): CollectionItem? =
@@ -541,41 +609,30 @@ class CollectionRepository(
     }
 
     /** Xoá mềm: giữ dấu vết 180 ngày để đồng bộ, giao diện không còn thấy. */
-    suspend fun deleteItem(id: Long): Boolean = withContext(Dispatchers.IO) {
-        val entity = dao.liveById(id) ?: return@withContext false
+    suspend fun deleteItem(id: Long): Boolean {
         val now = System.currentTimeMillis()
-        dao.replace(entity.copy(deletedAt = now, updatedAt = now))
-        true
+        return updateFresh(id) { it.copy(deletedAt = now, updatedAt = now) } != null
     }
 
-    suspend fun markNotifiedLatest(id: Long, latest: Double): CollectionItem? = withContext(Dispatchers.IO) {
-        val entity = dao.liveById(id) ?: return@withContext null
-        val previous = entity.notifiedLatest
-        if (previous != null && previous >= latest) return@withContext entity.toModel()
-        val next = entity.copy(notifiedLatest = latest)
-        dao.replace(next)
-        next.toModel()
-    }
+    suspend fun markNotifiedLatest(id: Long, latest: Double): CollectionItem? =
+        updateFresh(id) { entity ->
+            val previous = entity.notifiedLatest
+            if (previous != null && previous >= latest) entity else entity.copy(notifiedLatest = latest)
+        }
 
-    suspend fun updateCoverFromSource(id: Long, cover: String?): CollectionItem? = withContext(Dispatchers.IO) {
-        val entity = dao.liveById(id) ?: return@withContext null
-        val stored = covers.storeCover(cover) ?: return@withContext entity.toModel()
-        if (entity.coverUrl == stored) return@withContext entity.toModel()
-        val next = entity.copy(coverUrl = stored, updatedAt = System.currentTimeMillis())
-        dao.replace(next)
-        next.toModel()
+    suspend fun updateCoverFromSource(id: Long, cover: String?): CollectionItem? {
+        val stored = withContext(Dispatchers.IO) { covers.storeCover(cover) } ?: return liveItem(id)
+        return updateFresh(id) { entity ->
+            if (entity.coverUrl == stored) entity else entity.copy(coverUrl = stored, updatedAt = System.currentTimeMillis())
+        }
     }
 
     private suspend fun mutateMetadata(
         id: Long,
-        transform: (com.collection.tracker.data.db.ItemEntity) -> com.collection.tracker.data.db.ItemEntity
-    ): CollectionItem? = withContext(Dispatchers.IO) {
-        val entity = dao.liveById(id) ?: return@withContext null
+        transform: (CollectionItem) -> CollectionItem
+    ): CollectionItem? = updateFresh(id) { entity ->
         val transformed = transform(entity)
-        if (transformed == entity) return@withContext entity.toModel()
-        val now = System.currentTimeMillis()
-        val next = transformed.copy(metaAt = now, updatedAt = now)
-        dao.replace(next)
-        next.toModel()
+        if (transformed == entity) entity
+        else transformed.copy(metaAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis())
     }
 }

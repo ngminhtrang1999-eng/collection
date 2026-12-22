@@ -6,9 +6,14 @@ import com.collection.tracker.core.source.FailReasons
 import com.collection.tracker.core.source.FollowedComic
 import com.collection.tracker.core.source.HostBreaker
 import com.collection.tracker.core.source.SourceError
+import com.collection.tracker.core.source.applyingSyncPatch
 import com.collection.tracker.core.source.asHostFailure
 import com.collection.tracker.core.source.syncPatch
 import com.collection.tracker.core.source.withScanFailure
+import com.collection.tracker.core.sync.nextProgressRev
+import com.collection.tracker.data.RefreshResult
+import com.collection.tracker.data.ScanOutcome
+import com.collection.tracker.work.CheckRunResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -46,13 +51,24 @@ class SyncPolicyTest {
     }
 
     @Test
-    fun latestForwardOnlyAndCurrentMovesOnlyForward() {
+    fun latestFollowsSourceAndCurrentMovesOnlyForward() {
         assertEquals(12.0, syncPatch(hit(), comic { copy(latest = 12.0) }, null).latest)
-        assertNull(syncPatch(hit { copy(latest = 20.0) }, comic { copy(latest = 15.0) }, null).latest)
+        assertEquals(15.0, syncPatch(hit { copy(latest = 20.0) }, comic { copy(latest = 15.0) }, null).latest)
+        assertNull(syncPatch(hit(), comic { copy(latest = 0.0) }, null).latest)
         val backward = comic { copy(current = 5.0, currentUrl = "https://nettruyen.gg/truyen-tranh/x/chuong-5") }
         val patch = syncPatch(hit { copy(latest = 20.0) }, backward, null)
         assertNull(patch.current)
         assertNull(patch.readUrl)
+    }
+
+    @Test
+    fun wrongLatestIsCorrectedAndLaterChaptersStillNotify() {
+        val wrong = hit { copy(latest = 1295.0, notifiedLatest = 1295.0, updatedAt = 5) }
+        val healed = wrong.applyingSyncPatch(syncPatch(wrong, comic { copy(latest = 12.0) }, null), 999)
+        assertEquals(12.0, healed.latest, 0.0)
+        assertEquals(12.0, healed.notifiedLatest!!, 0.0)
+        assertEquals(5L, healed.updatedAt)
+        assertEquals(999L, healed.lastOk)
     }
 
     @Test
@@ -101,5 +117,21 @@ class SyncPolicyTest {
         assertTrue(breaker.isOpen("nettruyen.gg"))
         breaker.recordFailure("other.test", SourceError(FailReasons.HTTP, "HTTP 500"))
         assertFalse(breaker.isOpen("other.test"))
+    }
+
+    @Test
+    fun progressRevOnlyGrowsWhenChapterIsLowered() {
+        assertEquals(0, nextProgressRev(0, 10.0, 11.0))
+        assertEquals(0, nextProgressRev(0, 10.0, 10.0))
+        assertEquals(3, nextProgressRev(2, 12.5, 12.0))
+    }
+
+    @Test
+    fun singleSourceErrorDoesNotAskForWarp() {
+        val oneBad = ScanOutcome(listOf(RefreshResult(1, 5.0, false, "Trang không còn", "gone")), 0, 0)
+        assertFalse(CheckRunResult(oneBad).needsReminder)
+        assertTrue(CheckRunResult(oneBad.copy(networkFailure = true)).needsReminder)
+        assertTrue(CheckRunResult(oneBad.copy(loginFailure = true)).needsReminder)
+        assertTrue(CheckRunResult(null, timedOut = true).needsReminder)
     }
 }

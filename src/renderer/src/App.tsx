@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Item, ItemType, ScanProgress, SortKey } from '../../shared/types'
+import type { Item, ItemType, NetTruyenAddress, ScanProgress, SortKey } from '../../shared/types'
 import { nextProgress } from '../../shared/progress'
 import { errorText } from '../../shared/error-text'
 import Row from './components/Row'
 import Card from './components/Card'
 import AddModal from './components/AddModal'
 import DetailModal from './components/DetailModal'
+import NtMoveBanner from './components/NtMoveBanner'
 import SettingsModal from './components/SettingsModal'
 import FilterBar, { type Filter } from './components/FilterBar'
 import { Toasts, toast } from './toast'
@@ -35,6 +36,8 @@ export default function App(): JSX.Element {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<SortKey>('updated')
   const [showSettings, setShowSettings] = useState(false)
+  const [ntMove, setNtMove] = useState<NetTruyenAddress['move']>(null)
+  const [ntMoveHidden, setNtMoveHidden] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   // items whose +1 is still in flight: a second quick click uses the same stale item, ignore it
   const advancing = useRef(new Set<number>())
@@ -51,6 +54,8 @@ export default function App(): JSX.Element {
 
   const reload = useCallback(async () => {
     setItems(await window.api.list())
+    const address = await window.api.ntAddress().catch(() => null)
+    setNtMove(address?.move ?? null)
   }, [])
 
   const refreshAll = useCallback(
@@ -268,6 +273,17 @@ export default function App(): JSX.Element {
         )}
       </header>
 
+      {ntMove && ntMove.to !== ntMoveHidden && (
+        <NtMoveBanner
+          move={ntMove}
+          onLater={() => setNtMoveHidden(ntMove.to)}
+          onMoved={async (loggedIn) => {
+            await reload()
+            if (loggedIn) await refreshAll(true)
+          }}
+        />
+      )}
+
       {items.length > 0 && (
         <FilterBar
           filter={filter}
@@ -316,7 +332,7 @@ export default function App(): JSX.Element {
 
       {adding && <AddModal onClose={() => setAdding(false)} onAdded={onAdded} onSynced={onSynced} />}
 
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} onAddressChanged={reload} />}
 
       <Toasts />
 

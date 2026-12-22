@@ -39,6 +39,7 @@ function item(n, over = {}) {
     current: 10,
     current_label: 'Chương 10',
     latest: 12,
+    latest_at: null,
     total: null,
     note: null,
     muted: 0,

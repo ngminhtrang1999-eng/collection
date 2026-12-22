@@ -3,7 +3,8 @@ import type { CheerioAPI } from 'cheerio'
 import type { Item, ImportResult, ItemType } from '../shared/types'
 import { fetchRendered, withPage, fetchImageDataUrl } from './browser'
 import { isMangaDex, importMangaDex, mangadexLatest } from './mangadex'
-import { HOST as NETTRUYEN_HOST, latestFor } from './nettruyen'
+import { isNtUrl } from './nt-address'
+import { latestFor, ntAddress } from './nettruyen'
 import {
   chapterNumFromUrl,
   cleanTitle,
@@ -125,7 +126,7 @@ export async function scrapeLatest(item: Item): Promise<number> {
   if (
     item.adapter === 'nettruyen' &&
     item.source_url &&
-    sameSite(item.source_url, NETTRUYEN_HOST)
+    isNtUrl(item.source_url, ntAddress())
   ) {
     const sourceUrl = item.source_url
     let n = 0

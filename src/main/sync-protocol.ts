@@ -111,6 +111,15 @@ export class SocketReader {
     this.socket = socket
     this.maxFrameBytes = maxFrameBytes
     socket.on('data', (chunk: Buffer) => {
+      // Giới hạn tổng bộ đệm: client pipelining nhiều khung 8MB (hoặc rác trước xác thực)
+      // không được làm buffer phình vô hạn.
+      const limit = this.maxFrameBytes * 2 + 4
+      if (this.buffer.length + chunk.length > limit) {
+        this.failure = new SyncProtocolError('frame_too_large', 'Dữ liệu vượt quá giới hạn bộ đệm')
+        socket.destroy()
+        this.notify()
+        return
+      }
       this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : Buffer.from(chunk)
       this.notify()
     })

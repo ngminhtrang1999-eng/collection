@@ -69,6 +69,7 @@ export function sanitizeSyncItem(raw: unknown, fallbackNow: number = Date.now())
     current: nonNeg(r.current) ?? 0,
     current_label: str(r.current_label),
     latest: nonNeg(r.latest) ?? 0,
+    latest_at: stamp(r.latest_at),
     total,
     note: typeof r.note === 'string' ? r.note : null,
     muted,

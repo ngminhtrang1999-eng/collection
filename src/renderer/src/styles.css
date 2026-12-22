@@ -565,6 +565,9 @@ body {
   margin-bottom: 12px;
   font-size: 13px;
 }
+.warning-box.nt-move {
+  margin: 14px 40px 0;
+}
 .warning-title {
   color: #e8c468;
   font-weight: 600;

@@ -14,7 +14,7 @@ class SourceGateway(
     }
 
     companion object {
-        fun default(): SourceGateway {
+        fun default(book: NettruyenAddressBook): SourceGateway {
             val client = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(25, TimeUnit.SECONDS)
@@ -25,13 +25,7 @@ class SourceGateway(
                 .cache(null)
                 .build()
             val http = SourceHttp(client)
-            return SourceGateway(http, NettruyenSource(http), SeriesSource(http))
-        }
-
-        fun forTest(client: OkHttpClient, baseUrl: String? = null): SourceGateway {
-            val http = SourceHttp(client)
-            val net = if (baseUrl != null) NettruyenSource(http, baseUrl) else NettruyenSource(http)
-            return SourceGateway(http, net, SeriesSource(http))
+            return SourceGateway(http, NettruyenSource(http, book), SeriesSource(http))
         }
     }
 }

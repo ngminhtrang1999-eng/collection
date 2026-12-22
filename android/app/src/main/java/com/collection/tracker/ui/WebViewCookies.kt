@@ -1,15 +1,14 @@
 package com.collection.tracker.ui
 
 import android.webkit.CookieManager
-import com.collection.tracker.core.source.NETTRUYEN_HOST
 import com.collection.tracker.security.SecretStore
 
 /** Đưa cookie đã giải mã từ Keystore vào CookieManager chỉ trong lúc dùng WebView. */
-fun installStoredNetTruyenCookies(secrets: SecretStore) {
+fun installStoredNetTruyenCookies(secrets: SecretStore, host: String) {
     val raw = secrets.loadNettruyenCookie() ?: return
     val manager = CookieManager.getInstance()
     raw.split(';').map { it.trim() }.filter { it.contains('=') }.forEach { pair ->
-        manager.setCookie(NETTRUYEN_HOST, "$pair; Path=/; Secure")
+        manager.setCookie(host, "$pair; Path=/; Secure")
     }
     manager.flush()
 }

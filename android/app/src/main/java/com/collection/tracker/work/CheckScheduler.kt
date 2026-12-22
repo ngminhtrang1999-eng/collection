@@ -21,7 +21,8 @@ object CheckScheduler {
         now: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
         hour: Int? = null,
-        minute: Int? = null
+        minute: Int? = null,
+        policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE
     ) {
         val settings = (context.applicationContext as? CollectionApp)?.settings?.settings?.value
         val selectedHour = hour ?: settings?.checkHour ?: 12
@@ -38,6 +39,6 @@ object CheckScheduler {
             .addTag(TAG)
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.REPLACE, request)
+            .enqueueUniqueWork(UNIQUE_NAME, policy, request)
     }
 }

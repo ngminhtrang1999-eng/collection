@@ -8,7 +8,9 @@ import com.collection.tracker.core.sync.PairingInfo
 class SyncPairingStore(private val secrets: SecretStore) {
     fun save(raw: String): PairingInfo {
         val pairing = PairingCodec.parse(raw)
-        secrets.putSecret(KEY, raw.trim())
+        if (!secrets.putSecret(KEY, raw.trim())) {
+            throw IllegalStateException("Không lưu được mã ghép đôi vào kho bảo mật của máy")
+        }
         return pairing
     }
 

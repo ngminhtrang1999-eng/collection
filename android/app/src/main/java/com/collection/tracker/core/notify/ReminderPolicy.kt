@@ -56,7 +56,11 @@ object ReminderPolicy {
         }
     }
 
-    fun messageFor(networkFailure: Boolean, loginExpired: Boolean): ReminderMessage = when {
+    fun messageFor(networkFailure: Boolean, loginExpired: Boolean, moved: Boolean = false): ReminderMessage = when {
+        moved -> ReminderMessage(
+            "NetTruyen đã chuyển địa chỉ",
+            "Mở ứng dụng rồi bấm Đổi địa chỉ để tiếp tục theo dõi truyện."
+        )
         loginExpired -> ReminderMessage(
             "Cần đăng nhập lại NetTruyen",
             "Mở ứng dụng để đăng nhập lại rồi bấm Kiểm tra."

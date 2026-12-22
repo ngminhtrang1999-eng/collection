@@ -195,10 +195,18 @@ export function registerIpc(applyAutostart: AutostartFn): void {
     return next
   })
 
-  // ---- nettruyen.gg account: log in once, then import every followed comic ----
+  // ---- NetTruyen account: log in once, then import every followed comic ----
   ipcMain.handle('ntLogin', (e) => {
     const win = BrowserWindow.fromWebContents(e.sender) ?? null
     return nt.login(win)
+  })
+
+  ipcMain.handle('ntAddress', () => nt.addressStatus())
+
+  ipcMain.handle('ntChangeAddress', async (_e, input: string) => {
+    const res = await nt.changeAddress(String(input))
+    if (res.ok) emitItemsChanged(0)
+    return res
   })
 
   ipcMain.handle('ntStatus', () => nt.status())

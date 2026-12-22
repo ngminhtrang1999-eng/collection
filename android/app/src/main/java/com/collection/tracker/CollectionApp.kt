@@ -42,12 +42,13 @@ class CollectionApp : Application(), ImageLoaderFactory {
         settings = SettingsStore(this)
         cacheManager = ImageCacheManager(this)
         secrets = SecretStore(this)
-        sourceGateway = SourceGateway.default()
+        sourceGateway = SourceGateway.default(settings)
         pairingStore = SyncPairingStore(secrets)
         repository = CollectionRepository(
             db = CollectionDatabase.open(this),
             covers = CoverFiles(filesDir),
             gateway = sourceGateway,
+            settings = settings,
             secrets = secrets
         )
         appScope.launch { repository.purgeExpiredTombstones() }

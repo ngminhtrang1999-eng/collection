@@ -20,7 +20,6 @@ class ImageCacheManager(context: Context) {
         val loader = Coil.imageLoader(appContext)
         loader.diskCache?.clear()
         loader.memoryCache?.clear()
-        cacheRoot()?.deleteRecursively()
     }
 
     private fun cacheRoot(): File? =

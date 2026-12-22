@@ -12,7 +12,9 @@ import {
   isScanRunning,
   waitForCurrentScan
 } from './scheduler'
-import { pickSyncItem, type SyncItem } from './sync-merge'
+import { pickSyncItem } from './sync-merge'
+import { rebaseNtUrl } from './nt-address'
+import { ntAddress } from './nettruyen'
 import { SyncTcpServer, type SyncCoverData } from './sync-server'
 import type { Item, SyncStatus } from '../shared/types'
 
@@ -149,9 +151,18 @@ async function startServer(): Promise<void> {
     port: SYNC_PORT,
     getKey: () => activeKey,
     getLocalItems: () =>
-      db.listSyncItems().map((item) => pickSyncItem(item as SyncItem)),
+      db.listSyncItems().map((item) => pickSyncItem(item as unknown as Parameters<typeof pickSyncItem>[0])),
     applyMerged: (merged, localMatches) => {
-      db.applySyncMerge(merged, localMatches)
+      // máy kia có thể còn ở tên miền cũ: đưa liên kết NetTruyen về địa chỉ máy này đang dùng
+      const addr = ntAddress()
+      db.applySyncMerge(
+        merged.map((i) => ({
+          ...i,
+          source_url: rebaseNtUrl(i.source_url, addr),
+          read_url: rebaseNtUrl(i.read_url, addr)
+        })),
+        localMatches
+      )
     },
     backup: () => backupBeforeSync(),
     isScanRunning,

@@ -14,6 +14,7 @@ import { randomUUID } from 'crypto'
 import { backupName, filesToPrune } from './backup-policy'
 import { storeCover } from './covers'
 import type { Item, NewItem } from '../shared/types'
+import { nextProgressRev } from './sync-merge'
 import type { SyncItem } from './sync-merge'
 
 const KEEP_BACKUPS = 7
@@ -407,14 +408,12 @@ export function updateItem(
     effective.fail_count = 0
     effective.last_ok = null
   }
-  const progressFields = ['current', 'read_url', 'current_label'] as const
-  const progressChanged = progressFields.some(
-    (k) => k in effective && effective[k] !== currentRecord?.[k]
-  )
   const metaFields = ['type', 'title', 'total', 'status', 'note', 'muted', 'source_url'] as const
   const metaChanged = metaFields.some((k) => k in effective && effective[k] !== currentRecord?.[k])
-  if (progressChanged) {
-    effective.progress_rev = (Number(currentRecord?.progress_rev) || 0) + 1
+  if (current && typeof effective.current === 'number') {
+    const rev = Number(currentRecord?.progress_rev) || 0
+    const next = nextProgressRev(rev, current.current, effective.current)
+    if (next !== rev) effective.progress_rev = next
   }
   if (metaChanged) effective.meta_at = Date.now()
   const keys = Object.keys(effective)
@@ -445,6 +444,44 @@ export function removeItem(id: number): void {
 }
 
 /**
+ * Đổi liên kết của mọi mục (kể cả dấu vết xoá) cùng với các cài đặt đi kèm trong một transaction.
+ * Không đổi meta_at/updated_at: đổi tên miền không phải là người dùng sửa truyện. Trả số mục còn
+ * sống đã đổi.
+ */
+export function rewriteLinks(
+  map: (url: string | null) => string | null,
+  settings: Record<string, string>
+): number {
+  const d = db
+  if (!d) throw new Error('cơ sở dữ liệu chưa mở')
+  let count = 0
+  d.run('BEGIN IMMEDIATE')
+  try {
+    for (const row of listSyncItems()) {
+      const source = map(row.source_url)
+      const read = map(row.read_url)
+      if (source === row.source_url && read === row.read_url) continue
+      d.run(
+        `UPDATE items SET source_url=?, read_url=?, check_error=NULL, check_reason=NULL,
+           moved_to=NULL, fail_count=0 WHERE id=?`,
+        [source, read, row.id]
+      )
+      if (row.deleted_at == null) count++
+    }
+    for (const [k, v] of Object.entries(settings)) setSetting(k, v)
+    d.run('COMMIT')
+  } catch (e) {
+    try {
+      d.run('ROLLBACK')
+    } catch {
+      /* transaction đã đóng */
+    }
+    throw e
+  }
+  return count
+}
+
+/**
  * Ghi kết quả gộp vào DB trong một transaction. Không đụng tới meta_at/progress_rev bằng
  * logic sửa tay: các cột đồng bộ lấy nguyên từ kết quả gộp. Bìa, notified_latest, lỗi nguồn
  * và các trường cục bộ khác của dòng cũ được giữ nguyên.
@@ -465,7 +502,7 @@ export function applySyncMerge(
       if (old) {
         d.run(
           `UPDATE items SET type=?, title=?, source_url=?, read_url=?, anilist_id=?, adapter=?,
-             status=?, current=?, current_label=?, latest=?, total=?, note=?, muted=?,
+             status=?, current=?, current_label=?, latest=?, last_ok=?, total=?, note=?, muted=?,
              created_at=?, updated_at=?, sync_id=?, progress_rev=?, meta_at=?, deleted_at=?
            WHERE id = ?`,
           [
@@ -479,6 +516,7 @@ export function applySyncMerge(
             item.current,
             item.current_label,
             item.latest,
+            item.latest_at,
             item.total,
             item.note,
             item.muted,
@@ -498,7 +536,7 @@ export function applySyncMerge(
               current, current_label, latest, total, note, created_at, updated_at,
               last_checked, check_error, check_reason, moved_to, fail_count, last_ok, muted,
               notified_latest, sync_id, progress_rev, meta_at, deleted_at)
-           VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,0,NULL,?,?,?,?,?,?)`,
+           VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,0,?,?,?,?,?,?,?)`,
           [
             item.type,
             item.title,
@@ -514,6 +552,7 @@ export function applySyncMerge(
             item.note,
             item.created_at,
             item.updated_at,
+            item.latest_at,
             item.muted,
             item.latest,
             item.sync_id,

@@ -9,7 +9,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.collection.tracker.CollectionApp
 import com.collection.tracker.MainActivity
 import com.collection.tracker.R
 import com.collection.tracker.core.notify.NotificationPlan
@@ -41,7 +40,9 @@ object NotificationPublisher {
             if (!NotificationChannels.isEnabled(context, NotificationChannels.NEW_CHAPTERS)) return@withContext false
             if (plan.shown.isEmpty()) return@withContext false
             // Nhóm mới thay thế các thông báo chương mới cũ, không để tồn đọng nhiều nhóm.
-            manager.cancelAll()
+            // Chỉ gỡ thông báo chương mới cũ; KHÔNG cancelAll() kẻo xoá nhầm nhắc kiểm tra
+            // của hôm nay (đã đăng rồi, không đăng lại) và thông báo thử.
+            cancelNewChapters(manager)
             for (candidate in plan.shown) {
                 val item = candidate.item
                 val line = newChapterDetailLine(candidate)
@@ -128,6 +129,14 @@ object NotificationPublisher {
         NotificationManagerCompat.from(context).cancel(TAG_REMINDER, REMINDER_ID)
     }
 
+    private fun cancelNewChapters(manager: NotificationManagerCompat) {
+        for (n in manager.activeNotifications) {
+            if (n.tag == TAG_NEW_ITEM || n.tag == TAG_NEW_SUMMARY) {
+                manager.cancel(n.tag, n.id)
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun postTest(context: Context): Boolean {
         val manager = NotificationManagerCompat.from(context)
@@ -160,11 +169,9 @@ object NotificationPublisher {
                 val file = File(path)
                 if (!file.isFile) return null
                 decodeFileSampled(file, 128, 192)
-            } else if (coverUrl.startsWith("http://") || coverUrl.startsWith("https://")) {
-                val app = context.applicationContext as CollectionApp
-                val data = app.sourceGateway.http.downloadImage(coverUrl) ?: return null
-                decodeBytesSampled(data.first, 128, 192)
             } else {
+                // Bìa thông báo chỉ dùng tệp đã lưu; không tải mạng lúc đăng thông báo
+                // để không kéo dài lượt kiểm tra quá hạn 60 giây và không ngốn pin/data.
                 null
             }
         } catch (_: Exception) {
@@ -179,13 +186,6 @@ object NotificationPublisher {
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxWidth, maxHeight) }
         return BitmapFactory.decodeFile(file.absolutePath, options)
-    }
-
-    private fun decodeBytesSampled(bytes: ByteArray, maxWidth: Int, maxHeight: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxWidth, maxHeight) }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
 
     private fun sampleSize(width: Int, height: Int, maxWidth: Int, maxHeight: Int): Int {

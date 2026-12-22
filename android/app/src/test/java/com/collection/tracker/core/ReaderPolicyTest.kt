@@ -65,4 +65,16 @@ class ReaderPolicyTest {
         assertFalse(AdBlockList.isAdHost("notdoubleclick.net"))
         assertFalse(AdBlockList.isAdHost("nettruyen.gg"))
     }
+
+    @Test
+    fun resumesUnfinishedChapterInsteadOfSkippingAhead() {
+        val item = com.collection.tracker.core.model.CollectionItem(
+            type = "comic", title = "X", sourceUrl = "https://nettruyen.gg/truyen-tranh/x",
+            readUrl = "https://nettruyen.gg/truyen-tranh/x/chuong-9", current = 9.0, latest = 12.0
+        )
+        org.junit.Assert.assertEquals(item.readUrl, com.collection.tracker.core.source.resumeUrl(item) { true })
+        org.junit.Assert.assertNull(com.collection.tracker.core.source.resumeUrl(item) { false })
+        // đã tự sửa số chương thì link cũ không còn là chương đang đọc
+        org.junit.Assert.assertNull(com.collection.tracker.core.source.resumeUrl(item.copy(current = 10.0)) { true })
+    }
 }

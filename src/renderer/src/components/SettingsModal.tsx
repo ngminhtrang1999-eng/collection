@@ -11,7 +11,15 @@ const INTERVALS = [
   { v: 360, label: 'Mỗi 6 giờ' }
 ]
 
-export default function SettingsModal({ onClose }: { onClose: () => void }): JSX.Element {
+export default function SettingsModal({
+  onClose,
+  onAddressChanged
+}: {
+  onClose: () => void
+  onAddressChanged: () => Promise<void>
+}): JSX.Element {
+  const [ntHost, setNtHost] = useState('')
+  const [ntBusy, setNtBusy] = useState(false)
   const [s, setS] = useState<Settings | null>(null)
   const [sync, setSync] = useState<SyncStatus | null>(null)
   const [syncBusy, setSyncBusy] = useState(false)
@@ -19,8 +27,28 @@ export default function SettingsModal({ onClose }: { onClose: () => void }): JSX
 
   useEffect(() => {
     window.api.getSettings().then(setS)
+    window.api
+      .ntAddress()
+      .then((a) => setNtHost(a.host.replace(/^https:\/\//, '')))
+      .catch(() => undefined)
     window.api.syncStatus().then(setSync).catch(() => setSync(null))
   }, [])
+
+  const changeNtHost = async (): Promise<void> => {
+    if (ntBusy) return
+    setNtBusy(true)
+    try {
+      const r = await window.api.ntChangeAddress(ntHost)
+      setNtHost(r.host.replace(/^https:\/\//, ''))
+      if (r.ok) toast(`Đã lưu địa chỉ NetTruyen, đổi ${r.count} truyện`, 'success')
+      else toast(r.error ?? 'Không đổi được địa chỉ', 'error')
+      if (r.ok) await onAddressChanged()
+    } catch {
+      toast('Không đổi được địa chỉ', 'error')
+    } finally {
+      setNtBusy(false)
+    }
+  }
 
   const toggleSync = async (): Promise<void> => {
     if (!sync || syncBusy) return
@@ -134,6 +162,29 @@ export default function SettingsModal({ onClose }: { onClose: () => void }): JSX
           Đóng cửa sổ vẫn giữ app chạy dưới khay hệ thống để việc kiểm tra nền tiếp tục. Muốn thoát
           hẳn, dùng menu khay.
         </p>
+
+        <div style={{ borderTop: '1px solid #343742', marginTop: 16, paddingTop: 14 }}>
+          <h4 style={{ margin: '0 0 8px' }}>Địa chỉ NetTruyen</h4>
+          <p className="hint" style={{ marginTop: 0 }}>
+            App tự hỏi khi trang chuyển địa chỉ. Chỉ nhập tay khi bạn biết địa chỉ mới mà app chưa
+            nhận ra; mọi truyện NetTruyen sẽ được đổi theo.
+          </p>
+          <div className="inline">
+            <input
+              value={ntHost}
+              aria-label="Địa chỉ NetTruyen"
+              spellCheck={false}
+              onChange={(e) => setNtHost(e.target.value)}
+            />
+            <button
+              className="btn ghost"
+              onClick={() => void changeNtHost()}
+              disabled={ntBusy || !ntHost.trim()}
+            >
+              {ntBusy ? 'Đang kiểm tra…' : 'Đổi địa chỉ'}
+            </button>
+          </div>
+        </div>
 
         <div style={{ borderTop: '1px solid #343742', marginTop: 16, paddingTop: 14 }}>
           <h4 style={{ margin: '0 0 8px' }}>Đồng bộ điện thoại</h4>

@@ -18,7 +18,7 @@ object NotificationCoordinator {
         val zone = ZoneId.systemDefault()
         val decision = ReminderPolicy.afterCheck(
             ReminderState(settings.lastReminderDay),
-            result.allClean,
+            !result.needsReminder,
             now,
             zone
         )
@@ -37,10 +37,10 @@ object NotificationCoordinator {
             }
         }
 
-        if (!result.allClean && decision.shouldNotify &&
+        if (result.needsReminder && decision.shouldNotify &&
             NotificationChannels.isEnabled(context, NotificationChannels.CHECK_REMINDERS)
         ) {
-            val message = ReminderPolicy.messageFor(result.networkFailure, result.loginExpired)
+            val message = ReminderPolicy.messageFor(result.networkFailure, result.loginExpired, result.nettruyenMoved)
             if (NotificationPublisher.postReminder(context, message)) {
                 app.settings.markReminder(now, ReminderPolicy.localDay(now, zone))
             }

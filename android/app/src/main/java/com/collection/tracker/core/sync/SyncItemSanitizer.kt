@@ -62,6 +62,7 @@ object SyncItemSanitizer {
             current = nonNeg(obj["current"]) ?: 0.0,
             currentLabel = string(obj["current_label"])?.trim()?.takeIf { it.isNotEmpty() },
             latest = nonNeg(obj["latest"]) ?: 0.0,
+            latestAt = stamp(obj["latest_at"]),
             total = nonNeg(obj["total"]),
             note = string(obj["note"]),
             muted = muted,

@@ -93,7 +93,7 @@ export interface ImportSummary {
   error?: string
 }
 
-/** Result of importing every comic an account follows on nettruyen.gg. */
+/** Result of importing every comic an account follows on NetTruyen. */
 export interface NetTruyenSyncResult {
   ok: boolean
   needLogin?: boolean
@@ -102,6 +102,19 @@ export interface NetTruyenSyncResult {
   skipped: number
   total: number
   skippedTitles?: string[]
+  error?: string
+}
+
+/** Địa chỉ NetTruyen đang dùng; `move` khác null = trang đã chuyển, chờ người dùng đồng ý. */
+export interface NetTruyenAddress {
+  host: string
+  move: { to: string; count: number } | null
+}
+
+export interface NetTruyenAddressChange {
+  ok: boolean
+  count: number
+  host: string
   error?: string
 }
 
@@ -152,8 +165,10 @@ export interface CollectionAPI {
   importData: () => Promise<ImportSummary>
   getSettings: () => Promise<Settings>
   setSettings: (patch: Partial<Settings>) => Promise<Settings>
-  // nettruyen.gg account sync (followed comics)
+  // NetTruyen account sync (followed comics)
   ntLogin: () => Promise<{ ok: boolean; error?: string }>
+  ntAddress: () => Promise<NetTruyenAddress>
+  ntChangeAddress: (input: string) => Promise<NetTruyenAddressChange>
   ntStatus: () => Promise<NetTruyenStatus>
   ntSetCookie: (raw: string) => Promise<{ ok: boolean; count: number }>
   ntSignOut: () => Promise<void>

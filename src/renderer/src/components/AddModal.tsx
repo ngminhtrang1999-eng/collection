@@ -44,7 +44,7 @@ export default function AddModal({
   useEffect(() => {
     window.api
       .ntStatus()
-      .then((s) => setNtWho(s.loggedIn ? s.user ?? 'nettruyen.gg' : null))
+      .then((s) => setNtWho(s.loggedIn ? s.user ?? 'NetTruyen' : null))
       .catch(() => setNtWho(null))
   }, [])
 
@@ -57,7 +57,7 @@ export default function AddModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  /** Import every comic the account follows on nettruyen.gg (asks to log in if needed). */
+  /** Import every comic the account follows on NetTruyen (asks to log in if needed). */
   const syncNettruyen = async (): Promise<void> => {
     setNtBusy(true)
     try {
@@ -70,7 +70,7 @@ export default function AddModal({
           return
         }
         const s = await window.api.ntStatus()
-        setNtWho(s.user ?? 'nettruyen.gg')
+        setNtWho(s.user ?? 'NetTruyen')
         r = await window.api.ntSync()
       }
       if (!r.ok) {
@@ -106,7 +106,7 @@ export default function AddModal({
       setNtOpen(false)
       setCookieRaw('')
       const s = await window.api.ntStatus()
-      setNtWho(s.user ?? 'nettruyen.gg')
+      setNtWho(s.user ?? 'NetTruyen')
     } finally {
       setNtBusy(false)
     }

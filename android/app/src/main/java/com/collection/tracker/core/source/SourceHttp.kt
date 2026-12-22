@@ -1,12 +1,15 @@
 package com.collection.tracker.core.source
 
 import com.collection.tracker.core.progress.sameSite
+import okhttp3.Call
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.Buffer
 import java.io.IOException
+import java.util.Collections
 
 data class SourceResponse(
     val status: Int,
@@ -17,8 +20,14 @@ data class SourceResponse(
 
 /** OkHttp tối giản, chuyển hướng thủ công để phát hiện login/moved và không tự vượt Cloudflare. */
 class SourceHttp(private val client: OkHttpClient) {
+    // Các call ở đây chạy đồng bộ (.execute); dispatcher.cancelAll() chỉ huỷ call async
+    // nên phải tự theo dõi và huỷ từng call để watchdog 60 giây thực sự có tác dụng.
+    private val activeCalls: MutableSet<Call> = Collections.synchronizedSet(HashSet())
+
     /** Huỷ mọi lời gọi đang chạy khi hết hạn chung 60 giây của một lượt kiểm tra. */
     fun cancelActiveCalls() {
+        val snapshot = synchronized(activeCalls) { activeCalls.toList() }
+        for (call in snapshot) call.cancel()
         client.dispatcher.cancelAll()
     }
 
@@ -38,10 +47,14 @@ class SourceHttp(private val client: OkHttpClient) {
                 .header("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8")
             if (!referer.isNullOrBlank()) builder.header("Referer", referer)
             if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+            val call = client.newCall(builder.build())
+            activeCalls.add(call)
             val response = try {
-                client.newCall(builder.build()).execute()
+                call.execute()
             } catch (e: IOException) {
                 throw e.toSourceError()
+            } finally {
+                activeCalls.remove(call)
             }
             var next: String? = null
             response.use { res ->
@@ -61,6 +74,10 @@ class SourceHttp(private val client: OkHttpClient) {
                     next = target
                     redirects++
                 } else {
+                    val declared = res.body?.contentLength() ?: -1L
+                    if (declared > MAX_HTML_BYTES) {
+                        throw SourceError(FailReasons.HTTP, "Trang nguồn quá lớn")
+                    }
                     val body = try {
                         res.body?.string().orEmpty()
                     } catch (e: IOException) {
@@ -83,18 +100,38 @@ class SourceHttp(private val client: OkHttpClient) {
             .header("User-Agent", DEFAULT_USER_AGENT)
             .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
         if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+        val call = client.newCall(builder.build())
+        activeCalls.add(call)
         return try {
-            client.newCall(builder.build()).execute().use { res ->
+            call.execute().use { res ->
                 if (res.code != 200) return null
-                val bytes = res.body?.bytes() ?: return null
-                if (bytes.isEmpty() || bytes.size > maxBytes) return null
+                val body = res.body ?: return null
+                if (body.contentLength() > maxBytes) return null
+                // Đọc stream có giới hạn, không nạp trọn body vào RAM trước khi kiểm tra cỡ.
+                val source = body.source()
+                val buffer = Buffer()
+                var total = 0L
+                while (true) {
+                    val read = source.read(buffer, 8192L)
+                    if (read == -1L) break
+                    total += read
+                    if (total > maxBytes) return null
+                }
+                val bytes = buffer.readByteArray()
+                if (bytes.isEmpty()) return null
                 val mime = res.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
                     ?: "image/jpeg"
                 bytes to mime
             }
         } catch (_: Exception) {
             null
+        } finally {
+            activeCalls.remove(call)
         }
+    }
+
+    private companion object {
+        const val MAX_HTML_BYTES = 16L * 1024L * 1024L
     }
 }
 

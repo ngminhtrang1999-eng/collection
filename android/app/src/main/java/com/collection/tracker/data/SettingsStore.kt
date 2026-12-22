@@ -1,6 +1,9 @@
 package com.collection.tracker.data
 
 import android.content.Context
+import com.collection.tracker.core.source.NettruyenAddress
+import com.collection.tracker.core.source.NettruyenAddressBook
+import com.collection.tracker.core.source.nettruyenOrigin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,14 +17,36 @@ data class AppSettings(
     val lastReminderDay: String? = null,
     val lastSyncAt: Long? = null,
     val lastSyncCheckAt: Long? = null,
-    val lastSyncMessage: String? = null
+    val lastSyncMessage: String? = null,
+    val nettruyen: NettruyenAddress = NettruyenAddress()
 )
 
 /** Cài đặt cục bộ, không đồng bộ sang PC. */
-class SettingsStore(context: Context) {
+class SettingsStore(context: Context) : NettruyenAddressBook {
     private val prefs = context.applicationContext.getSharedPreferences("collection_settings", Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    override fun address(): NettruyenAddress = _settings.value.nettruyen
+
+    /** Ghi địa chỉ trang tự chuyển tới để hỏi người dùng; không đổi địa chỉ đang dùng. */
+    @Synchronized
+    override fun setDetected(origin: String?) {
+        if (origin == address().detected) return
+        prefs.edit().putString(KEY_NT_DETECTED, origin).apply()
+        _settings.value = read()
+    }
+
+    /** Chỉ gọi sau khi người dùng đồng ý và liên kết các truyện đã được đổi. */
+    @Synchronized
+    fun setNettruyenAddress(next: NettruyenAddress) {
+        prefs.edit()
+            .putString(KEY_NT_HOST, next.current)
+            .putString(KEY_NT_PAST, next.past.joinToString(","))
+            .putString(KEY_NT_DETECTED, next.detected)
+            .apply()
+        _settings.value = read()
+    }
 
     @Synchronized
     fun setNotifications(enabled: Boolean) {
@@ -87,11 +112,19 @@ class SettingsStore(context: Context) {
             lastReminderDay = all[KEY_LAST_REMINDER_DAY] as? String,
             lastSyncAt = (all[KEY_LAST_SYNC_AT] as? Long),
             lastSyncCheckAt = (all[KEY_LAST_SYNC_CHECK] as? Long),
-            lastSyncMessage = all[KEY_LAST_SYNC_MESSAGE] as? String
+            lastSyncMessage = all[KEY_LAST_SYNC_MESSAGE] as? String,
+            nettruyen = NettruyenAddress(
+                current = nettruyenOrigin(all[KEY_NT_HOST] as? String) ?: NettruyenAddress().current,
+                past = (all[KEY_NT_PAST] as? String).orEmpty().split(',').filter { it.isNotBlank() }.toSet(),
+                detected = nettruyenOrigin(all[KEY_NT_DETECTED] as? String)
+            )
         )
     }
 
     private companion object {
+        const val KEY_NT_HOST = "nettruyen_host"
+        const val KEY_NT_PAST = "nettruyen_past_hosts"
+        const val KEY_NT_DETECTED = "nettruyen_moved_to"
         const val KEY_NOTIFICATIONS = "notifications_enabled"
         const val KEY_CHECK_HOUR = "check_hour"
         const val KEY_CHECK_MINUTE = "check_minute"

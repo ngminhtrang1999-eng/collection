@@ -9,18 +9,22 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,7 +45,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.ExistingWorkPolicy
 import com.collection.tracker.core.model.CollectionItem
+import com.collection.tracker.core.source.resumeUrl
+import com.collection.tracker.ui.ReadingPositionStore
 import com.collection.tracker.core.notify.ReminderPolicy
 import com.collection.tracker.core.sync.PairingFormatException
 import com.collection.tracker.data.SyncAttemptOutcome
@@ -88,9 +95,20 @@ class MainActivity : ComponentActivity() {
     private val navigation = mutableStateOf<AppNavigation?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android 15+ luôn vẽ tràn viền; khai báo rõ để mọi máy giống nhau và biểu tượng hệ thống màu sáng.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
-        navigation.value = parseNavigation(intent)
-        CheckScheduler.scheduleNext(this)
+        // Chỉ tiêu thụ intent điều hướng khi tạo mới. Quay màn hình (savedInstanceState != null)
+        // không được mở lại trình đọc đã Đóng hay chạy lại lượt kiểm tra từ intent thông báo cũ.
+        if (savedInstanceState == null) {
+            navigation.value = parseNavigation(intent)
+            consumeNavigationExtras(intent)
+        }
+        // Mở app dùng KEEP để không huỷ lượt Worker 12:00 đang chạy; chỉ REPLACE khi đổi giờ/múi giờ.
+        CheckScheduler.scheduleNext(this, policy = ExistingWorkPolicy.KEEP)
         val app = application as CollectionApp
         setContent {
             CollectionTheme {
@@ -107,6 +125,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         navigation.value = parseNavigation(intent)
+        consumeNavigationExtras(intent)
+    }
+
+    private fun consumeNavigationExtras(intent: Intent?) {
+        intent?.removeExtra(NotificationPublisher.EXTRA_READER_ID)
+        intent?.removeExtra(NotificationPublisher.EXTRA_OPEN_FILTER)
+        intent?.removeExtra(NotificationPublisher.EXTRA_CHECK_NOW)
     }
 }
 
@@ -147,12 +172,46 @@ private fun CollectionRoot(
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         )
     }
-    val warpInstalled = remember { isWarpInstalled(context) }
+    var warpInstalled by remember { mutableStateOf(isWarpInstalled(context)) }
     val destination = runCatching { Destination.valueOf(destinationName) }.getOrDefault(Destination.MAIN)
-    val items by app.repository.observeItems().collectAsStateWithLifecycle(initialValue = null)
+    val itemsFlow = remember { app.repository.observeItems() }
+    val items by itemsFlow.collectAsStateWithLifecycle(initialValue = null)
     val settings by app.settings.settings.collectAsStateWithLifecycle()
     val selectedItem = items?.firstOrNull { it.id == selectedId }
     val readerItem = items?.firstOrNull { it.id == readerId }
+
+    var hiddenMove by rememberSaveable { mutableStateOf<String?>(null) }
+    var changingAddress by remember { mutableStateOf(false) }
+    val ntMove = remember(items, settings.nettruyen) { items?.let { settings.nettruyen.proposal(it) } }
+        ?.takeIf { it.to != hiddenMove }
+
+    suspend fun changeAddress(input: String): Boolean {
+        if (changingAddress) return false
+        if (scanRunning || syncRunning) {
+            message = "Đang có thao tác khác. Hãy thử lại sau ít giây."
+            return false
+        }
+        changingAddress = true
+        try {
+            val result = app.repository.changeNettruyenAddress(input)
+            message = if (result.ok) "Đã đổi địa chỉ của ${result.count} truyện" else result.error
+            if (result.ok) {
+                loggedInNetTruyen = withContext(Dispatchers.IO) { app.secrets.loadNettruyenCookie() != null }
+                lastScanFailed = false
+                scanStatus = if (loggedInNetTruyen) null else "Đã đổi địa chỉ. Hãy đăng nhập lại NetTruyen trong Cài đặt."
+            }
+            return result.ok
+        } finally {
+            changingAddress = false
+        }
+    }
+
+    fun acceptMove(to: String) {
+        scope.launch {
+            if (!changeAddress(to)) return@launch
+            if (!loggedInNetTruyen) destinationName = Destination.LOGIN.name
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -241,6 +300,7 @@ private fun CollectionRoot(
                 val text = when {
                     result.timedOut -> "Chưa kiểm tra được chương mới. Đã hết thời gian 60 giây. Hãy thử lại."
                     outcome == null -> "Chưa kiểm tra được chương mới. Hãy thử lại."
+                    result.nettruyenMoved -> "NetTruyen đã chuyển địa chỉ. Hãy bấm Đổi địa chỉ."
                     result.loginExpired -> "Cần đăng nhập lại NetTruyen"
                     fresh > 0 -> "$fresh truyện có chương mới"
                     failed > 0 && result.networkFailure ->
@@ -273,7 +333,8 @@ private fun CollectionRoot(
         readerOpening = true
         scope.launch {
             try {
-                val url = app.repository.openUrlFor(item)
+                val positions = ReadingPositionStore(context)
+                val url = resumeUrl(item, positions::isUnfinished) ?: app.repository.openUrlFor(item)
                 if (url == null) {
                     message = "Truyện chưa có liên kết để đọc"
                 } else {
@@ -298,14 +359,16 @@ private fun CollectionRoot(
             if (manual) message = "Đang có thao tác khác. Hãy thử đồng bộ lại sau."
             return
         }
-        if (!app.pairingStore.isPaired()) {
-            paired = false
-            if (manual) message = "Chưa ghép đôi. Hãy quét mã QR trên máy tính hoặc nhập mã chữ."
-            return
-        }
         syncRunning = true
         scope.launch {
             try {
+                // Kiểm tra ghép đôi trên IO (Keystore), không chặn main thread.
+                val isPaired = withContext(Dispatchers.IO) { app.pairingStore.isPaired() }
+                if (!isPaired) {
+                    paired = false
+                    if (manual) message = "Chưa ghép đôi. Hãy quét mã QR trên máy tính hoặc nhập mã chữ."
+                    return@launch
+                }
                 val outcome = if (auto) {
                     SyncManager.maybeAutoSync(context) { count -> askSyncConfirm(count) }
                 } else {
@@ -320,7 +383,7 @@ private fun CollectionRoot(
                     SyncAttemptOutcome.Skipped -> Unit
                     SyncAttemptOutcome.Declined -> Unit
                     is SyncAttemptOutcome.Failure -> {
-                        paired = app.pairingStore.isPaired()
+                        paired = withContext(Dispatchers.IO) { app.pairingStore.isPaired() }
                         message = outcome.message
                     }
                 }
@@ -340,25 +403,29 @@ private fun CollectionRoot(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationPermission = Build.VERSION.SDK_INT < 33 ||
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                paired = app.pairingStore.isPaired()
-                maybeAutoCheck()
-                triggerSync(manual = false, auto = true)
+                warpInstalled = isWarpInstalled(context)
+                scope.launch { paired = withContext(Dispatchers.IO) { app.pairingStore.isPaired() } }
+                // Chỉ tự kiểm tra/đồng bộ khi ở màn chính, không chạy giữa lúc đang đọc.
+                if (destination == Destination.MAIN) {
+                    maybeAutoCheck()
+                    triggerSync(manual = false, auto = true)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(items) {
-        if (items != null) {
+        if (items != null && destination == Destination.MAIN) {
             maybeAutoCheck()
             triggerSync(manual = false, auto = true)
         }
     }
     LaunchedEffect(scanRunning) {
-        if (!scanRunning && items != null) triggerSync(manual = false, auto = true)
+        if (!scanRunning && items != null && destination == Destination.MAIN) triggerSync(manual = false, auto = true)
     }
     LaunchedEffect(syncRunning) {
-        if (!syncRunning && items != null) maybeAutoCheck()
+        if (!syncRunning && items != null && destination == Destination.MAIN) maybeAutoCheck()
     }
     LaunchedEffect(syncAfterReader) {
         if (syncAfterReader) {
@@ -388,7 +455,10 @@ private fun CollectionRoot(
         if (!openWarpApp(context)) message = "Không tìm thấy ứng dụng WARP trên máy"
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // Surface đặt màu chữ mặc định sáng cho mọi màn; trình đọc tự xử lý vùng thanh hệ thống.
+    val reading = destination == Destination.READER && readerItem != null && readerUrl != null
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Box(if (reading) Modifier.fillMaxSize() else Modifier.fillMaxSize().safeDrawingPadding()) {
         when (destination) {
             Destination.MAIN -> MainScreen(
                 items = items,
@@ -404,7 +474,11 @@ private fun CollectionRoot(
                 showFailureActions = showRetry,
                 canOpenWarp = warpInstalled,
                 onOpenWarp = openWarp,
-                onRetry = { runScan() }
+                onRetry = { runScan() },
+                move = ntMove,
+                changingAddress = changingAddress,
+                onAcceptMove = { ntMove?.let { acceptMove(it.to) } },
+                onMoveLater = { hiddenMove = ntMove?.to }
             )
 
             Destination.SETTINGS -> SettingsScreen(
@@ -439,17 +513,22 @@ private fun CollectionRoot(
                         message = "Đã đăng xuất NetTruyen"
                     }
                 },
+                onNetTruyenAddress = { input -> scope.launch { changeAddress(input) } },
                 onXiaomiGuide = { destinationName = Destination.XIAOMI.name },
                 paired = paired,
                 syncRunning = syncRunning,
                 onSync = { triggerSync(manual = true) },
                 onPairingRaw = { raw ->
-                    try {
-                        app.pairingStore.save(raw)
-                        paired = true
-                        message = "Đã ghép đôi với máy tính"
-                    } catch (e: PairingFormatException) {
-                        message = e.message ?: "Mã ghép đôi không hợp lệ"
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { app.pairingStore.save(raw) }
+                            paired = true
+                            message = "Đã ghép đôi với máy tính"
+                        } catch (e: PairingFormatException) {
+                            message = e.message ?: "Mã ghép đôi không hợp lệ"
+                        } catch (_: Exception) {
+                            message = "Không lưu được mã ghép đôi vào kho bảo mật của máy"
+                        }
                     }
                 },
                 onUnpair = {
@@ -462,11 +541,19 @@ private fun CollectionRoot(
 
             Destination.LOGIN -> LoginScreen(
                 secrets = app.secrets,
+                host = settings.nettruyen.current,
+                onMoved = { origin ->
+                    app.settings.setDetected(origin)
+                    hiddenMove = null
+                    destinationName = Destination.MAIN.name
+                    message = "NetTruyen đã chuyển địa chỉ. Hãy bấm Đổi địa chỉ rồi đăng nhập."
+                },
                 onBack = { destinationName = Destination.SETTINGS.name },
                 onLoggedIn = {
                     loggedInNetTruyen = true
-                    destinationName = Destination.SETTINGS.name
-                    message = "Đã lưu đăng nhập NetTruyen"
+                    // Có cookie chưa chắc đã đăng nhập: kiểm tra ngay để báo đúng thành công hay chưa.
+                    destinationName = Destination.MAIN.name
+                    runScan()
                 },
                 onMessage = { message = it }
             )
@@ -479,6 +566,9 @@ private fun CollectionRoot(
                         initialUrl = url,
                         repository = app.repository,
                         secrets = app.secrets,
+                        address = settings.nettruyen,
+                        onMoved = { app.settings.setDetected(it) },
+                        onAcceptMove = { changeAddress(it) },
                         onPageUrl = { pageUrl ->
                             readerUrl = pageUrl
                             scope.launch { app.repository.onReaderUrlChanged(readerItem.id, pageUrl) }
@@ -501,7 +591,11 @@ private fun CollectionRoot(
                         showFailureActions = showRetry,
                         canOpenWarp = warpInstalled,
                         onOpenWarp = openWarp,
-                        onRetry = { runScan() }
+                        onRetry = { runScan() },
+                        move = ntMove,
+                        changingAddress = changingAddress,
+                        onAcceptMove = { ntMove?.let { acceptMove(it.to) } },
+                        onMoveLater = { hiddenMove = ntMove?.to }
                     )
                 }
             }
@@ -532,6 +626,7 @@ private fun CollectionRoot(
             hostState = hostState,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
         )
+    }
     }
 
     if (showNotificationRationale) {

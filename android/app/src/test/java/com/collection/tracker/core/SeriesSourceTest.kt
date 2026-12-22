@@ -5,6 +5,7 @@ import com.collection.tracker.core.source.SeriesSource
 import com.collection.tracker.core.source.SourceError
 import com.collection.tracker.core.source.SourceHttp
 import com.collection.tracker.core.source.chapterNumberFromText
+import com.collection.tracker.core.source.lastPageUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -16,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.jsoup.Jsoup
 import java.util.concurrent.TimeUnit
 
 class SeriesSourceTest {
@@ -45,6 +47,19 @@ class SeriesSourceTest {
         assertEquals(12.5, chapterNumberFromText("Chương 12.5")!!, 0.0)
         assertEquals(1234.0, chapterNumberFromText("Chapter 1,234")!!, 0.0)
         assertNull(chapterNumberFromText("Step 3000"))
+    }
+
+    @Test
+    fun chapterKeywordMatchesUppercaseVietnamese() {
+        assertEquals(12.0, chapterNumberFromText("CHƯƠNG 12")!!, 0.0)
+        assertEquals(3.0, chapterNumberFromText("TẬP 3")!!, 0.0)
+    }
+
+    @Test
+    fun lastPageUrlReplacesExistingPageParamLikePc() {
+        val doc = Jsoup.parse("""<a href="?page=9">Trang cuối</a>""", "https://site.test/truyen/abc")
+        assertEquals("https://site.test/truyen/abc?page=9", lastPageUrl(doc, "https://site.test/truyen/abc?page=2"))
+        assertEquals("https://site.test/truyen/abc?page=9", lastPageUrl(doc, "https://site.test/truyen/abc"))
     }
 
     @Test

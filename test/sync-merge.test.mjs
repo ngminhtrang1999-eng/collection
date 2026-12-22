@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import {
   clockSkewTooLarge,
   mergeCollections,
-  mergeItem
+  mergeItem,
+  nextProgressRev
 } from '../src/main/sync-merge.ts'
 
 const vectors = JSON.parse(
@@ -45,4 +46,22 @@ test('lệch đồng hồ quá 5 phút mới dừng; đúng 5 phút vẫn đư�
   assert.equal(clockSkewTooLarge(pc - 300_000, pc), false)
   assert.equal(clockSkewTooLarge(pc + 300_001, pc), true)
   assert.equal(clockSkewTooLarge(pc, pc + 300_001), true)
+})
+
+test('đọc nhiều lần ở một máy không đè tiến độ xa hơn ở máy kia', () => {
+  const base = {
+    sync_id: 'a', type: 'comic', title: 'T', source_url: 'https://x.test/t', read_url: null,
+    anilist_id: null, adapter: null, status: 'watching', current: 10, current_label: null,
+    latest: 40, total: null, note: null, muted: 0, created_at: 1, updated_at: 1,
+    progress_rev: 0, meta_at: 1, deleted_at: null
+  }
+  const change = (item, to) => ({
+    ...item, current: to, progress_rev: nextProgressRev(item.progress_rev, item.current, to)
+  })
+  const phone = [11, 12, 13].reduce(change, base)
+  const pc = change(base, 30)
+  assert.equal(mergeItem(phone, pc, false).current, 30)
+  assert.equal(mergeItem(pc, phone, true).current, 30)
+  // chủ động hạ chương thì vẫn thắng
+  assert.equal(mergeItem(change(pc, 5), phone, true).current, 5)
 })

@@ -16,7 +16,8 @@ fun statusLabel(status: String): String = when (status) {
 
 fun isNetTruyen(url: String?): Boolean {
     val host = url?.let(::siteKey) ?: return false
-    return host.substringBefore(':').endsWith("nettruyen.gg")
+    // tên miền hay đổi nhưng luôn mang tên trang; chỉ dùng để chọn câu gợi ý
+    return host.contains("nettruyen")
 }
 
 /** Câu lỗi nguồn dễ hiểu cho người dùng; không bao giờ biến lỗi thành "không có chương mới". */
@@ -27,7 +28,7 @@ fun sourceErrorText(reason: String?, error: String?, sourceUrl: String?): String
         "offline", "unreachable", "timeout" -> if (isNetTruyen(sourceUrl)) warpHint else "Không kết nối được trang nguồn. Hãy thử lại sau."
         "blocked" -> if (isNetTruyen(sourceUrl)) "NetTruyen đang chặn truy cập. Hãy bật WARP rồi thử lại." else "Trang nguồn đang chặn truy cập. Hãy thử lại sau."
         "login" -> "Cần đăng nhập lại NetTruyen"
-        "moved" -> "Trang nguồn đã chuyển sang địa chỉ mới. Hãy cập nhật liên kết trong chi tiết."
+        "moved" -> if (isNetTruyen(sourceUrl)) "NetTruyen đã chuyển sang địa chỉ mới. Hãy bấm Đổi địa chỉ ở màn hình chính." else "Trang nguồn đã chuyển sang địa chỉ mới. Hãy cập nhật liên kết trong chi tiết."
         "gone" -> "Trang truyện không còn tồn tại."
         "no_data" -> "Không tìm thấy chương nào trên trang nguồn."
         "http" -> "Trang nguồn đang gặp lỗi. Hãy thử lại sau."

@@ -15,6 +15,7 @@ fun CollectionItem.toSyncItem(): SyncItem = SyncItem(
     current = current,
     currentLabel = currentLabel,
     latest = latest,
+    latestAt = lastOk,
     total = total,
     note = note,
     muted = muted,
