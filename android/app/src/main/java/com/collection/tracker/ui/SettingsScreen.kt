@@ -230,7 +230,8 @@ fun SettingsScreen(
         item { SectionTitle("Đồng bộ với máy tính") }
         item {
             Text(
-                "Đồng bộ lần cuối: ${shortDateTime(settings.lastSyncAt)}",
+                if (settings.lastSyncAt == null) "Chưa đồng bộ lần nào"
+                else "Đồng bộ lần cuối: ${shortDateTime(settings.lastSyncAt)}",
                 style = MaterialTheme.typography.bodyMedium
             )
             if (!settings.lastSyncMessage.isNullOrBlank()) {

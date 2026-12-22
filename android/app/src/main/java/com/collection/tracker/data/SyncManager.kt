@@ -3,6 +3,7 @@ package com.collection.tracker.data
 import android.content.Context
 import com.collection.tracker.CollectionApp
 import com.collection.tracker.core.sync.CommitResponse
+import com.collection.tracker.core.sync.SyncAttemptPolicy
 import com.collection.tracker.core.sync.SyncConnectOutcome
 import com.collection.tracker.core.sync.SyncCrypto
 import com.collection.tracker.core.sync.SyncItem
@@ -53,11 +54,12 @@ object SyncManager {
         if (!paired) return null
         val last = app.settings.settings.value.lastSyncCheckAt
         if (last != null && System.currentTimeMillis() - last < AUTO_SYNC_INTERVAL_MS) return null
-        return syncNow(context, confirmDeletions)
+        return syncNow(context, manual = false, confirmDeletions)
     }
 
     suspend fun syncNow(
         context: Context,
+        manual: Boolean,
         confirmDeletions: suspend (Int) -> Boolean
     ): SyncAttemptOutcome {
         val app = context.applicationContext as CollectionApp
@@ -75,9 +77,18 @@ object SyncManager {
                     SyncAttemptOutcome.Failure(friendlyError(e))
                 }
                 val successAt = if (outcome is SyncAttemptOutcome.Success) System.currentTimeMillis() else null
-                val message = (outcome as? SyncAttemptOutcome.Failure)?.message
+                val message = SyncAttemptPolicy.message(
+                    failure = (outcome as? SyncAttemptOutcome.Failure)?.message,
+                    unreachable = outcome is SyncAttemptOutcome.Skipped,
+                    manual = manual,
+                    previous = app.settings.settings.value.lastSyncMessage
+                )
                 app.settings.updateSyncAttempt(attemptAt, successAt, message)
-                outcome
+                if (manual && outcome is SyncAttemptOutcome.Skipped && message != null) {
+                    SyncAttemptOutcome.Failure(message)
+                } else {
+                    outcome
+                }
             }
         }
     }

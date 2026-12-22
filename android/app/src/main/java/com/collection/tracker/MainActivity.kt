@@ -157,6 +157,8 @@ private fun CollectionRoot(
     var loggedInNetTruyen by remember { mutableStateOf(false) }
     var scanRunning by remember { mutableStateOf(false) }
     var scanStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    // tiến trình đang chạy thì không lưu lại: màn hình tạo lại là lượt kiểm tra đã dừng
+    var scanProgress by remember { mutableStateOf<String?>(null) }
     var lastScanFailed by rememberSaveable { mutableStateOf(false) }
     var readerOpening by remember { mutableStateOf(false) }
     var paired by remember { mutableStateOf(false) }
@@ -284,12 +286,13 @@ private fun CollectionRoot(
     fun runScan() {
         if (scanRunning || syncRunning) return
         scanRunning = true
-        scanStatus = "Đang kiểm tra…"
+        scanStatus = null
+        scanProgress = "Đang kiểm tra…"
         scope.launch {
             try {
                 val result = CheckCoordinator.run(context) { done, total ->
                     mainHandler.post {
-                        scanStatus = if (total > 0) "Đang kiểm tra $done/$total…" else "Đang kiểm tra…"
+                        scanProgress = if (total > 0) "Đang kiểm tra $done/$total…" else "Đang kiểm tra…"
                     }
                 }
                 lastScanFailed = !result.allClean
@@ -372,7 +375,7 @@ private fun CollectionRoot(
                 val outcome = if (auto) {
                     SyncManager.maybeAutoSync(context) { count -> askSyncConfirm(count) }
                 } else {
-                    SyncManager.syncNow(context) { count -> askSyncConfirm(count) }
+                    SyncManager.syncNow(context, manual) { count -> askSyncConfirm(count) }
                 }
                 when (outcome) {
                     null -> Unit
@@ -448,6 +451,7 @@ private fun CollectionRoot(
 
     val visibleStatus = when {
         readerOpening -> "Đang mở chương…"
+        scanRunning -> scanProgress
         else -> scanStatus
     }
     val showRetry = lastScanFailed && !scanRunning
@@ -523,7 +527,7 @@ private fun CollectionRoot(
                         try {
                             withContext(Dispatchers.IO) { app.pairingStore.save(raw) }
                             paired = true
-                            message = "Đã ghép đôi với máy tính"
+                            message = "Đã ghép đôi. Hãy bấm Đồng bộ ngay để lấy truyện về."
                         } catch (e: PairingFormatException) {
                             message = e.message ?: "Mã ghép đôi không hợp lệ"
                         } catch (_: Exception) {
